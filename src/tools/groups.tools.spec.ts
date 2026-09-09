@@ -54,8 +54,16 @@ describe('GroupsTools', () => {
   });
 
   describe('list_project_groups', () => {
-    const mockGroups = [
+    // projectAvailableUsersAndGroups returns a UserOrGroup union — users and
+    // groups mixed; the tool filters to __typename === 'UserGroup'.
+    const mockEntries = [
       {
+        __typename: 'NormalUser',
+        id: 'u-9',
+        name: 'Dave',
+      },
+      {
+        __typename: 'UserGroup',
         id: 'g-1',
         name: 'Audio',
         sortName: 'Audio',
@@ -66,6 +74,7 @@ describe('GroupsTools', () => {
         ],
       },
       {
+        __typename: 'UserGroup',
         id: 'g-2',
         name: 'Project Team',
         sortName: 'Project Team',
@@ -76,7 +85,7 @@ describe('GroupsTools', () => {
 
     it('should return groups with scope, member count and members', async () => {
       mockGraphqlClient.query.mockResolvedValue({
-        project: { id: 'p-1', name: 'Project Alpha', userGroups: mockGroups },
+        projectAvailableUsersAndGroups: mockEntries,
       });
 
       const result = await callTool('list_project_groups', {
@@ -107,19 +116,16 @@ describe('GroupsTools', () => {
 
     it('should handle a group with no members', async () => {
       mockGraphqlClient.query.mockResolvedValue({
-        project: {
-          id: 'p-1',
-          name: 'Project Alpha',
-          userGroups: [
-            {
-              id: 'g-3',
-              name: 'Empty',
-              sortName: 'Empty',
-              project: null,
-              users: [],
-            },
-          ],
-        },
+        projectAvailableUsersAndGroups: [
+          {
+            __typename: 'UserGroup',
+            id: 'g-3',
+            name: 'Empty',
+            sortName: 'Empty',
+            project: null,
+            users: [],
+          },
+        ],
       });
 
       const result = await callTool('list_project_groups', {
@@ -132,7 +138,10 @@ describe('GroupsTools', () => {
 
     it('should return an empty list for a project with no groups', async () => {
       mockGraphqlClient.query.mockResolvedValue({
-        project: { id: 'p-2', name: 'No Groups', userGroups: [] },
+        // Only individual users available — no UserGroup entries.
+        projectAvailableUsersAndGroups: [
+          { __typename: 'NormalUser', id: 'u-9', name: 'Dave' },
+        ],
       });
 
       const result = await callTool('list_project_groups', {

@@ -54,31 +54,30 @@ export class GroupsTools {
     const projectId = args.projectId as string;
 
     const result = await this.graphqlClient.query<{
-      project: {
-        id: string;
-        name: string;
-        userGroups: Array<{
-          id: string;
-          name: string;
-          sortName: string;
-          project: { id: string; name: string } | null;
-          users: Array<{ id: string; name: string }>;
-        }>;
-      };
+      projectAvailableUsersAndGroups: Array<{
+        __typename: string;
+        id?: string;
+        name?: string;
+        sortName?: string;
+        project?: { id: string; name: string } | null;
+        users?: Array<{ id: string; name: string }>;
+      }>;
     }>(LIST_PROJECT_GROUPS_QUERY, { id: projectId }, authToken);
 
-    const groups = result.project.userGroups.map((group) => {
-      const members = group.users ?? [];
-      return {
-        id: group.id,
-        name: group.name,
-        sortName: group.sortName,
-        // A group with a non-null project is project-specific; otherwise it is a global group.
-        scope: group.project ? 'project' : 'global',
-        memberCount: members.length,
-        members,
-      };
-    });
+    const groups = result.projectAvailableUsersAndGroups
+      .filter((entry) => entry.__typename === 'UserGroup')
+      .map((group) => {
+        const members = group.users ?? [];
+        return {
+          id: group.id!,
+          name: group.name!,
+          sortName: group.sortName!,
+          // A group with a non-null project is project-specific; otherwise it is a global group.
+          scope: group.project ? 'project' : 'global',
+          memberCount: members.length,
+          members,
+        };
+      });
 
     return {
       content: [

@@ -5,12 +5,16 @@
  * GraphQL Queries for User Groups
  */
 
+// Uses projectAvailableUsersAndGroups (the same source the allocation picker
+// uses) rather than project.userGroups: the latter only returns groups
+// explicitly *added* to a project and misses project-specific groups, whereas
+// this returns every group assignable in the project (project-specific and
+// available global groups). We filter the UserOrGroup union to groups.
 export const LIST_PROJECT_GROUPS_QUERY = /* GraphQL */ `
   query ListProjectGroups($id: ID!) {
-    project(id: $id) {
-      id
-      name
-      userGroups {
+    projectAvailableUsersAndGroups(projectID: $id) {
+      __typename
+      ... on UserGroup {
         id
         name
         sortName
