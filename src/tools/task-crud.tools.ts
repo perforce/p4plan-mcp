@@ -55,7 +55,7 @@ export class TaskCrudTools extends TaskToolsBase {
       definition: {
         name: 'get_tasks',
         description:
-          'Get full details of one or more items by ID (max 20). Works for BacklogTask, ScheduledTask, Bug, Sprint, and Release. Returns status, assignments, workflow state, and all type-specific fields.',
+          "Get full details of one or more items by ID (max 20). Works for BacklogTask, ScheduledTask, Bug, Sprint, and Release. Returns status, assignments, workflow state, and all type-specific fields. Assignments are split into two fields: assignedTo lists individually-assigned users, and assignedGroups lists assigned user groups with their members. A group's members are reported only under assignedGroups (not repeated in assignedTo), so the two fields never overlap.",
         inputSchema: {
           type: 'object',
           properties: {
@@ -201,7 +201,7 @@ export class TaskCrudTools extends TaskToolsBase {
               type: 'array',
               items: { type: 'string' },
               description:
-                "User groups to assign to the new item by group ID (use list_project_groups to discover them), optionally combined with assignedTo users. The server materializes each group's current members into the assignee list. Groups do not take a per-group percentage. Applied immediately after creation. (backlog_task, bug, scheduled_task, sprint_task)",
+                "User groups to assign to the new item by group ID (use list_project_groups to discover them), optionally combined with assignedTo users. The group's members are handled automatically (reported under assignedGroups, not assignedTo). Groups do not take a per-group percentage. Applied immediately after creation. (backlog_task, bug, scheduled_task, sprint_task)",
             },
           },
           required: ['type', 'name'],
@@ -324,7 +324,7 @@ export class TaskCrudTools extends TaskToolsBase {
               type: 'array',
               items: { type: 'string' },
               description:
-                "Assign user groups to this item by group ID (use list_project_groups to discover them). Groups may be combined freely with assignedTo users; the server materializes each group's current members into the assignee list and keeps them in sync as membership changes. Replaces all currently assigned groups — include existing group IDs to keep them; pass [] to clear. Groups do not take a per-group percentage. (BacklogTask, Bug, ScheduledTask)",
+                "Assign user groups to this item by group ID (use list_project_groups to discover them). Groups may be combined freely with assignedTo users. The group's members are handled automatically and kept in sync as membership changes — you do not add them to assignedTo yourself, and they are reported under assignedGroups (not assignedTo) by get_tasks. Replaces all currently assigned groups — include existing group IDs to keep them; pass [] to clear. Groups do not take a per-group percentage. (BacklogTask, Bug, ScheduledTask)",
             },
             confidence: {
               type: 'string',
@@ -551,7 +551,9 @@ export class TaskCrudTools extends TaskToolsBase {
       }>;
     }>(GET_TASKS_QUERY, { ids }, authToken);
 
-    const items = result.itemsByIDs;
+    const items = result.itemsByIDs.map((item) =>
+      this.hideMaterializedGroupMembers(item),
+    );
     const response: Record<string, unknown> = { items };
     if (taskIds.length > MAX_IDS) {
       response.warning = `Only the first ${MAX_IDS} of ${taskIds.length} requested IDs were fetched. Pass fewer IDs or make multiple calls.`;
@@ -963,6 +965,46 @@ export class TaskCrudTools extends TaskToolsBase {
   }
 
   /**
+   * Remove group-materialized members from a task's assignedTo list.
+   *
+   * When a group is assigned to a task the server materializes its current
+   * members into the flat assignee list, so those users show up in both
+   * assignedTo and assignedGroups[].users. That materialization is an internal
+   * mechanism — exposing it via MCP is ambiguous (a caller can't tell an
+   * individually-assigned user from a group member, and might try to remove
+   * one). We surface a clean model instead: assignedTo = individually-assigned
+   * users; assignedGroups = the groups, with their members listed there. Mirrors
+   * how the native client hides materialized members from the "Assigned to" view.
+   */
+  private hideMaterializedGroupMembers<
+    T extends {
+      assignedTo?: Array<{ user: { id: string } }>;
+      assignedGroups?: Array<{ users?: Array<{ id: string }> }>;
+    },
+  >(item: T): T {
+    if (
+      !item ||
+      !Array.isArray(item.assignedTo) ||
+      !Array.isArray(item.assignedGroups) ||
+      item.assignedGroups.length === 0
+    ) {
+      return item;
+    }
+
+    const groupMemberIds = new Set<string>();
+    for (const group of item.assignedGroups) {
+      for (const member of group.users ?? []) {
+        groupMemberIds.add(member.id);
+      }
+    }
+
+    item.assignedTo = item.assignedTo.filter(
+      (entry) => !groupMemberIds.has(entry.user.id),
+    );
+    return item;
+  }
+
+  /**
    * Apply user/group assignments to a freshly created task.
    *
    * The create mutations do not accept assignees, so create_item assigns in a
@@ -1021,7 +1063,11 @@ export class TaskCrudTools extends TaskToolsBase {
       { input },
       authToken,
     );
-    return result[resultKey] as Record<string, unknown>;
+    const assignment = result[resultKey] as {
+      assignedTo?: Array<{ user: { id: string } }>;
+      assignedGroups?: Array<{ users?: Array<{ id: string }> }>;
+    } & Record<string, unknown>;
+    return this.hideMaterializedGroupMembers(assignment);
   }
 
   private async updateTaskStatus(
@@ -1449,12 +1495,18 @@ export class TaskCrudTools extends TaskToolsBase {
       { input },
       authToken,
     );
+    const updated = this.hideMaterializedGroupMembers(
+      result[resultKey] as {
+        assignedTo?: Array<{ user: { id: string } }>;
+        assignedGroups?: Array<{ users?: Array<{ id: string }> }>;
+      } & Record<string, unknown>,
+    );
 
     return {
       content: [
         {
           type: 'text',
-          text: `Updated ${taskType}: ${JSON.stringify(result[resultKey])}`,
+          text: `Updated ${taskType}: ${JSON.stringify(updated)}`,
         },
       ],
     };

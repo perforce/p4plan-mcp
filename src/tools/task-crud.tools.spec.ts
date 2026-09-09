@@ -139,6 +139,43 @@ describe('TaskCrudTools', () => {
       expect(data.items[0].assignedGroups[0].users).toHaveLength(2);
     });
 
+    it('should hide materialized group members from assignedTo', async () => {
+      mockGraphqlClient.query.mockResolvedValue({
+        itemsByIDs: [
+          {
+            id: 'task-2',
+            name: 'Group Task',
+            projectID: 'proj-1',
+            status: 'notDone',
+            createdOn: '2026-01-01',
+            lastUpdatedOn: '2026-01-02',
+            // Bob is present only because he is a member of the assigned group;
+            // Erin is an individually-assigned user.
+            assignedTo: [
+              { user: { id: 'u-2', name: 'Bob' } },
+              { user: { id: 'u-5', name: 'Erin' } },
+            ],
+            assignedGroups: [
+              { id: 'g-1', name: 'Audio', users: [{ id: 'u-2', name: 'Bob' }] },
+            ],
+          },
+        ],
+      });
+
+      const result = await callTool('get_tasks', { taskIds: ['task-2'] });
+      const data = parseToolResult<{
+        items: Array<{
+          assignedTo: Array<{ user: { id: string } }>;
+          assignedGroups: Array<{ users: unknown[] }>;
+        }>;
+      }>(result);
+
+      // Only the individually-assigned user remains in assignedTo.
+      expect(data.items[0].assignedTo.map((a) => a.user.id)).toEqual(['u-5']);
+      // The group still lists its member.
+      expect(data.items[0].assignedGroups[0].users).toHaveLength(1);
+    });
+
     it('should return details for multiple IDs', async () => {
       mockGraphqlClient.query.mockResolvedValue({
         itemsByIDs: [
@@ -938,6 +975,41 @@ describe('TaskCrudTools', () => {
             assignedGroups: ['g-1'],
           },
         });
+      });
+
+      it('should hide materialized group members from the update result', async () => {
+        mockGraphqlClient.query
+          .mockResolvedValueOnce({ item: { __typename: 'BacklogTask' } })
+          .mockResolvedValueOnce({
+            updateBacklogTask: {
+              id: 't-1',
+              assignedTo: [
+                { user: { id: 'u-1', name: 'Alice' } },
+                { user: { id: 'u-2', name: 'Bob' } },
+              ],
+              assignedGroups: [
+                {
+                  id: 'g-1',
+                  name: 'Audio',
+                  users: [{ id: 'u-2', name: 'Bob' }],
+                },
+              ],
+            },
+          });
+
+        const result = await callTool('update_item', {
+          itemId: 't-1',
+          assignedGroups: ['g-1'],
+        });
+
+        const text = result.content[0].text!;
+        const payload = JSON.parse(text.substring(text.indexOf('{'))) as {
+          assignedTo: Array<{ user: { id: string } }>;
+          assignedGroups: Array<{ users: unknown[] }>;
+        };
+        // Bob (group member) is dropped from assignedTo; Alice (explicit) stays.
+        expect(payload.assignedTo.map((a) => a.user.id)).toEqual(['u-1']);
+        expect(payload.assignedGroups[0].users).toHaveLength(1);
       });
 
       it('should use bugPriority for Bug type', async () => {
