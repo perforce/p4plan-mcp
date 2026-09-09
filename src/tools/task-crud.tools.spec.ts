@@ -99,6 +99,46 @@ describe('TaskCrudTools', () => {
       expect(data.items[0].name).toBe('Test Task');
     });
 
+    it('should surface group assignees alongside user assignees', async () => {
+      mockGraphqlClient.query.mockResolvedValue({
+        itemsByIDs: [
+          {
+            id: 'task-1',
+            name: 'Team Task',
+            projectID: 'proj-1',
+            status: 'notDone',
+            createdOn: '2026-01-01',
+            lastUpdatedOn: '2026-01-02',
+            assignedTo: [{ user: { id: 'u-1', name: 'Alice' } }],
+            assignedGroups: [
+              {
+                id: 'g-1',
+                name: 'Audio',
+                users: [
+                  { id: 'u-2', name: 'Bob' },
+                  { id: 'u-3', name: 'Carol' },
+                ],
+              },
+            ],
+          },
+        ],
+      });
+
+      const result = await callTool('get_tasks', { taskIds: ['task-1'] });
+      const data = parseToolResult<{
+        items: Array<{
+          assignedTo: unknown[];
+          assignedGroups: Array<{ id: string; name: string; users: unknown[] }>;
+        }>;
+      }>(result);
+
+      expect(data.items[0].assignedTo).toHaveLength(1);
+      expect(data.items[0].assignedGroups).toHaveLength(1);
+      expect(data.items[0].assignedGroups[0].id).toBe('g-1');
+      expect(data.items[0].assignedGroups[0].name).toBe('Audio');
+      expect(data.items[0].assignedGroups[0].users).toHaveLength(2);
+    });
+
     it('should return details for multiple IDs', async () => {
       mockGraphqlClient.query.mockResolvedValue({
         itemsByIDs: [
@@ -339,6 +379,69 @@ describe('TaskCrudTools', () => {
           createBacklogTasksInput: [{ name: 'New Task' }],
         });
         expect(createToken).toBe('test-token');
+      });
+
+      it('should assign groups after creating via a follow-up update', async () => {
+        mockGraphqlClient.query
+          .mockResolvedValueOnce({
+            project: { id: 'proj-1', name: 'Project', backlog: { id: 'bl-1' } },
+          })
+          .mockResolvedValueOnce({
+            createBacklogTasks: [
+              { id: 'new-1', name: 'Team Task', status: 'notDone' },
+            ],
+          })
+          .mockResolvedValueOnce({
+            updateBacklogTask: {
+              id: 'new-1',
+              assignedTo: [{ user: { id: 'u-1', name: 'Alice' } }],
+              assignedGroups: [{ id: 'g-1', name: 'Audio', users: [] }],
+            },
+          });
+
+        const result = await callTool('create_item', {
+          type: 'backlog_task',
+          projectId: 'proj-1',
+          name: 'Team Task',
+          assignedTo: [{ userID: 'u-1' }],
+          assignedGroups: ['g-1'],
+        });
+
+        const data = parseToolResult<{ assignment?: { id: string } }>(result);
+        expect(data.assignment).toBeDefined();
+        expect(data.assignment!.id).toBe('new-1');
+
+        // A third call (the update mutation) carries the assignment.
+        const updateCall = getQueryCall(mockGraphqlClient.query, 2);
+        expect(updateCall[0]).toContain('UpdateBacklogTask');
+        expect(updateCall[1]).toMatchObject({
+          input: {
+            id: 'new-1',
+            assignedTo: [{ userID: 'u-1', percentageAllocation: 100 }],
+            assignedGroups: ['g-1'],
+          },
+        });
+      });
+
+      it('should not fire a follow-up update when no assignees are given', async () => {
+        mockGraphqlClient.query
+          .mockResolvedValueOnce({
+            project: { id: 'proj-1', name: 'Project', backlog: { id: 'bl-1' } },
+          })
+          .mockResolvedValueOnce({
+            createBacklogTasks: [
+              { id: 'new-1', name: 'Solo Task', status: 'notDone' },
+            ],
+          });
+
+        await callTool('create_item', {
+          type: 'backlog_task',
+          projectId: 'proj-1',
+          name: 'Solo Task',
+        });
+
+        // Only the project lookup + create mutation — no third assignment call.
+        expect(mockGraphqlClient.query).toHaveBeenCalledTimes(2);
       });
 
       it('should pass priority as backlogPriority', async () => {
@@ -807,6 +910,34 @@ describe('TaskCrudTools', () => {
           input: { id: 't-1', name: 'Renamed', backlogPriority: 'high' },
         });
         expect(lastCall[2]).toBe('test-token');
+      });
+
+      it('should pass assignedGroups through as a plain ID array', async () => {
+        mockGraphqlClient.query
+          .mockResolvedValueOnce({ item: { __typename: 'BacklogTask' } })
+          .mockResolvedValueOnce({
+            updateBacklogTask: {
+              id: 't-1',
+              assignedTo: [{ user: { id: 'u-1', name: 'Alice' } }],
+              assignedGroups: [{ id: 'g-1', name: 'Audio', users: [] }],
+            },
+          });
+
+        await callTool('update_item', {
+          itemId: 't-1',
+          assignedTo: [{ userID: 'u-1' }],
+          assignedGroups: ['g-1'],
+        });
+
+        const lastCall = getLastQueryCall(mockGraphqlClient.query);
+        expect(lastCall[0]).toContain('UpdateBacklogTask');
+        expect(lastCall[1]).toMatchObject({
+          input: {
+            id: 't-1',
+            assignedTo: [{ userID: 'u-1', percentageAllocation: 100 }],
+            assignedGroups: ['g-1'],
+          },
+        });
       });
 
       it('should use bugPriority for Bug type', async () => {

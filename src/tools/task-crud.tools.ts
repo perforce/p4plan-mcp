@@ -178,6 +178,31 @@ export class TaskCrudTools extends TaskToolsBase {
               description:
                 'ID of the parent item — the new item will be created as a child of this item. Convenience shortcut: sets previousItemId to this value and indentation to child level. Not supported for bug type. (backlog_task, scheduled_task, sprint_task, sprint, release)',
             },
+            assignedTo: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  userID: {
+                    type: 'string',
+                    description: 'The user ID to assign',
+                  },
+                  percentageAllocation: {
+                    type: 'number',
+                    description: 'Allocation percentage 0–32000 (default: 100)',
+                  },
+                },
+                required: ['userID'],
+              },
+              description:
+                'Users to assign to the new item, optionally combined with assignedGroups. Applied immediately after creation. (backlog_task, bug, scheduled_task, sprint_task)',
+            },
+            assignedGroups: {
+              type: 'array',
+              items: { type: 'string' },
+              description:
+                "User groups to assign to the new item by group ID (use list_project_groups to discover them), optionally combined with assignedTo users. The server materializes each group's current members into the assignee list. Groups do not take a per-group percentage. Applied immediately after creation. (backlog_task, bug, scheduled_task, sprint_task)",
+            },
           },
           required: ['type', 'name'],
         },
@@ -294,6 +319,12 @@ export class TaskCrudTools extends TaskToolsBase {
               },
               description:
                 'Assign users to this item. Replaces all current assignees — include existing users to keep them. For sprint tasks, users must be sprint members first (use allocations on the Sprint). (BacklogTask, Bug, ScheduledTask)',
+            },
+            assignedGroups: {
+              type: 'array',
+              items: { type: 'string' },
+              description:
+                "Assign user groups to this item by group ID (use list_project_groups to discover them). Groups may be combined freely with assignedTo users; the server materializes each group's current members into the assignee list and keeps them in sync as membership changes. Replaces all currently assigned groups — include existing group IDs to keep them; pass [] to clear. Groups do not take a per-group percentage. (BacklogTask, Bug, ScheduledTask)",
             },
             confidence: {
               type: 'string',
@@ -512,6 +543,11 @@ export class TaskCrudTools extends TaskToolsBase {
         workflow?: { id: string; name: string };
         workflowStatus?: { id: string; name: string };
         assignedTo?: Array<{ user: { id: string; name: string } }>;
+        assignedGroups?: Array<{
+          id: string;
+          name: string;
+          users: Array<{ id: string; name: string }>;
+        }>;
       }>;
     }>(GET_TASKS_QUERY, { ids }, authToken);
 
@@ -641,13 +677,22 @@ export class TaskCrudTools extends TaskToolsBase {
       }>;
     }>(CREATE_BACKLOG_TASKS_MUTATION, vars, authToken);
 
+    const task = result.createBacklogTasks[0];
+    const assignment = await this.applyPostCreateAssignments(
+      task.id,
+      'BacklogTask',
+      args,
+      authToken,
+    );
+
     return {
       content: [
         {
           type: 'text',
           text: JSON.stringify({
             message: 'Backlog task created successfully',
-            task: result.createBacklogTasks[0],
+            task,
+            ...(assignment ? { assignment } : {}),
           }),
         },
       ],
@@ -693,13 +738,22 @@ export class TaskCrudTools extends TaskToolsBase {
       authToken,
     );
 
+    const bug = result.createBugs[0];
+    const assignment = await this.applyPostCreateAssignments(
+      bug.id,
+      'Bug',
+      args,
+      authToken,
+    );
+
     return {
       content: [
         {
           type: 'text',
           text: JSON.stringify({
             message: `Bug created successfully in project "${projectResult.project.name}"`,
-            bug: result.createBugs[0],
+            bug,
+            ...(assignment ? { assignment } : {}),
           }),
         },
       ],
@@ -741,13 +795,22 @@ export class TaskCrudTools extends TaskToolsBase {
       }>;
     }>(CREATE_SCHEDULED_TASK_MUTATION, vars, authToken);
 
+    const task = result.createScheduledTasks[0];
+    const assignment = await this.applyPostCreateAssignments(
+      task.id,
+      'ScheduledTask',
+      args,
+      authToken,
+    );
+
     return {
       content: [
         {
           type: 'text',
           text: JSON.stringify({
             message: 'Scheduled task created successfully',
-            task: result.createScheduledTasks[0],
+            task,
+            ...(assignment ? { assignment } : {}),
           }),
         },
       ],
@@ -874,17 +937,91 @@ export class TaskCrudTools extends TaskToolsBase {
       }>;
     }>(CREATE_SPRINT_TASKS_MUTATION, vars, authToken);
 
+    const task = result.createSprintTasks[0];
+    // Sprint tasks are BacklogTask items committed to the sprint. Assignment
+    // requires the users to be sprint members first (set allocations on the
+    // Sprint); the server errors otherwise.
+    const assignment = await this.applyPostCreateAssignments(
+      task.id,
+      'BacklogTask',
+      args,
+      authToken,
+    );
+
     return {
       content: [
         {
           type: 'text',
           text: JSON.stringify({
             message: 'Sprint task created successfully',
-            task: result.createSprintTasks[0],
+            task,
+            ...(assignment ? { assignment } : {}),
           }),
         },
       ],
     };
+  }
+
+  /**
+   * Apply user/group assignments to a freshly created task.
+   *
+   * The create mutations do not accept assignees, so create_item assigns in a
+   * second step via the type's update mutation. Returns the materialized
+   * assignment (assignedTo + assignedGroups) so the caller can surface it, or
+   * undefined when nothing was requested.
+   */
+  private async applyPostCreateAssignments(
+    taskId: string,
+    taskType: string,
+    args: Record<string, unknown>,
+    authToken: string,
+  ): Promise<Record<string, unknown> | undefined> {
+    const assignedTo = args.assignedTo as
+      | Array<{ userID: string; percentageAllocation?: number }>
+      | undefined;
+    const assignedGroups = args.assignedGroups as string[] | undefined;
+
+    const hasUsers = Array.isArray(assignedTo) && assignedTo.length > 0;
+    const hasGroups =
+      Array.isArray(assignedGroups) && assignedGroups.length > 0;
+    if (!hasUsers && !hasGroups) return undefined;
+
+    const input: Record<string, unknown> = { id: taskId };
+    if (assignedTo !== undefined) {
+      input.assignedTo = assignedTo.map((entry) => ({
+        userID: entry.userID,
+        percentageAllocation: entry.percentageAllocation ?? 100,
+      }));
+    }
+    if (assignedGroups !== undefined) {
+      input.assignedGroups = assignedGroups;
+    }
+
+    const returnFields = `id
+          assignedTo {
+            user {
+              id
+              name
+            }
+          }
+          assignedGroups {
+            id
+            name
+            users {
+              id
+              name
+            }
+          }`;
+    const { mutation, resultKey } = this.buildUpdateMutation(
+      taskType,
+      returnFields,
+    );
+    const result = await this.graphqlClient.query<Record<string, unknown>>(
+      mutation,
+      { input },
+      authToken,
+    );
+    return result[resultKey] as Record<string, unknown>;
   }
 
   private async updateTaskStatus(
@@ -1104,6 +1241,11 @@ export class TaskCrudTools extends TaskToolsBase {
       }));
     }
 
+    // Group assignment: pass through assignedGroups as a plain array of group IDs.
+    if (args.assignedGroups !== undefined) {
+      input.assignedGroups = args.assignedGroups as string[];
+    }
+
     // Priority field name differs by type
     if (args.priority !== undefined) {
       if (taskType === 'Bug') {
@@ -1237,6 +1379,14 @@ export class TaskCrudTools extends TaskToolsBase {
     // Return fields differ by type
     const assignedToFields = `assignedTo {
             user {
+              id
+              name
+            }
+          }
+          assignedGroups {
+            id
+            name
+            users {
               id
               name
             }

@@ -6,6 +6,7 @@ import type { LoggerService } from '@nestjs/common';
 import { ProjectsTools } from './projects.tools';
 import { TasksTools } from './tasks.tools';
 import { UsersTools } from './users.tools';
+import { GroupsTools } from './groups.tools';
 import { SkillsTools } from './skills.tools';
 
 /**
@@ -56,6 +57,7 @@ export class ToolsService {
     private readonly projectsTools: ProjectsTools,
     private readonly tasksTools: TasksTools,
     private readonly usersTools: UsersTools,
+    private readonly groupsTools: GroupsTools,
     private readonly skillsTools: SkillsTools,
     @Inject('LOGGER') private readonly logger: LoggerService,
   ) {
@@ -80,6 +82,12 @@ export class ToolsService {
 
     // Register users tools
     this.usersTools.getTools().forEach((tool, name) => {
+      this.tools.set(name, tool.definition);
+      this.handlers.set(name, tool.handler);
+    });
+
+    // Register groups tools
+    this.groupsTools.getTools().forEach((tool, name) => {
       this.tools.set(name, tool.definition);
       this.handlers.set(name, tool.handler);
     });

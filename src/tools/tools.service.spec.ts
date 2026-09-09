@@ -6,6 +6,7 @@ import { ToolsService } from './tools.service';
 import { ProjectsTools } from './projects.tools';
 import { UsersTools } from './users.tools';
 import { TasksTools } from './tasks.tools';
+import { GroupsTools } from './groups.tools';
 import { GraphQLClientService } from '../graphql-client/graphql-client.service';
 import { MockGraphQLClient } from '../test-utils';
 import { SkillsTools } from './skills.tools';
@@ -36,6 +37,7 @@ describe('ToolsService', () => {
         ProjectsTools,
         UsersTools,
         TasksTools,
+        GroupsTools,
         SkillsTools,
         { provide: GraphQLClientService, useValue: mockGraphqlClient },
         {
@@ -72,6 +74,9 @@ describe('ToolsService', () => {
       // User tools
       expect(toolNames).toContain('get_current_user');
       expect(toolNames).toContain('list_project_users');
+
+      // Group tools
+      expect(toolNames).toContain('list_project_groups');
 
       // Task tools
       expect(toolNames).toContain('get_tasks');

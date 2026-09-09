@@ -76,6 +76,14 @@ export const GET_TASKS_QUERY = /* GraphQL */ `
             name
           }
         }
+        assignedGroups {
+          id
+          name
+          users {
+            id
+            name
+          }
+        }
       }
       ... on BacklogTask {
         backlogPriority
