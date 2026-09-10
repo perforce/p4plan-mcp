@@ -15,6 +15,7 @@ The **To Do List** (get_my_tasks) shows all tasks, items, and bugs assigned to t
 - **Workflow status**: Some tasks have custom workflow statuses beyond the basic four. Check task.workflow and task.workflowStatus.
 - **Task types**: BacklogTask (backlog), ScheduledTask (planning/Gantt), Bug (QA). All share the same status, assignment, and comment tools.
 - **Multi-assignment**: Multiple users can be assigned to one task. update_item assignedTo replaces existing assignees — include existing ones to add. Each entry supports optional percentageAllocation (default: 100).
+- **Group assignment**: A whole user group can be assigned to a task alongside individuals — see [Individuals vs. groups](#individuals-vs-groups) below.
 - **Sprint constraint**: When assigning a task in a sprint, the assignee must already be a sprint member.
 - **Links**: Items can link to other items (blocks, duplicates, related) or to external URLs. Use get_tasks to see existing links.
 - **Comments are HTML**: `post_comment` and `update_comment` accept sanitized HTML — see the [comment-html-format](../comment-html-format/SKILL.md) skill for the allowed tag/CSS subset, and the [mentions](../mentions/SKILL.md) skill for `@user` references.
@@ -32,8 +33,10 @@ The **To Do List** (get_my_tasks) shows all tasks, items, and bugs assigned to t
 | Update work remaining         | update_item         | itemId, workRemaining                                        |
 | Update multiple fields        | update_item         | itemId, name, status, points, priority, etc.                 |
 | Assign to user(s)             | update_item         | itemId, assignedTo: [{ userID, percentageAllocation? }]      |
+| Assign to group(s)            | update_item         | itemId, assignedGroups: [groupID, ...]                       |
 | Get current user info         | get_current_user    | (none)                                                       |
 | List project team members     | list_project_users  | projectId                                                    |
+| List project user groups      | list_project_groups | projectId                                                    |
 | Post comment                  | post_comment        | taskId, text                                                 |
 | Edit a comment                | update_comment      | taskId, commentId, text                                      |
 | Delete a comment              | delete_comment      | taskId, commentId                                            |
@@ -54,6 +57,27 @@ The **To Do List** (get_my_tasks) shows all tasks, items, and bugs assigned to t
 | Text & code | Raw text inline    | .txt, .md, .csv, .json, .xml, .js, .ts, .py, .yaml, .svg |
 | Images      | MCP image (vision) | .png, .jpg, .gif, .webp                                  |
 | Binary docs | Not readable       | .pdf, .docx, .xlsx, .pptx, .zip                          |
+
+## Individuals vs. groups
+
+A task can be assigned to individual **users**, to whole user **groups**, or to any mix of both. They are two distinct fields, not one combined list:
+
+- **`assignedTo`** — individually-assigned users. Each entry takes an optional `percentageAllocation` (default 100).
+- **`assignedGroups`** — assigned user groups, by group ID. Discover IDs with `list_project_groups`. Groups do **not** take a per-group percentage.
+
+**When to use which:** assign a **group** to plan for a team before individual ownership is decided (e.g. "the Audio team"); assign an **individual** when a specific person owns the work. Mix them freely — e.g. one named owner plus a supporting team.
+
+**How groups behave (important for reading results):** the server *materializes* a group's current members onto the task and keeps that in sync automatically as membership changes — you never add or remove those members yourself. To keep the picture unambiguous:
+
+- `get_tasks` reports a group's members **only under `assignedGroups[].users`**, never repeated in `assignedTo`. So `assignedTo` is always "people assigned as individuals" and `assignedGroups` is "teams assigned as groups" — the two never overlap.
+- Don't try to "remove a group member" via `assignedTo` — they aren't there, and the server would re-materialize them anyway. Change the group's membership instead (that's a group-admin operation, not a task operation).
+
+**Setting assignments:**
+
+- `update_item` with `assignedGroups: [id, ...]` replaces all currently assigned groups — include existing group IDs to keep them, pass `[]` to clear. Combine with `assignedTo` in the same call to set both.
+- `create_item` also accepts `assignedTo` and/or `assignedGroups`; they are applied immediately after the item is created.
+
+**Note:** user groups cannot be `@mentioned` in comments — P4 Plan has no group-mention concept. Mention the individual members instead (see the [mentions](../mentions/SKILL.md) skill).
 
 ## Committed Items
 
