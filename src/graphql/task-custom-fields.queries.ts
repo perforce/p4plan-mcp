@@ -471,3 +471,31 @@ export const CREATE_CUSTOM_COLUMN_MUTATIONS: Record<string, string> = {
     CREATED_DROP_LIST_FIELDS,
   ),
 };
+
+export const UPDATE_CUSTOM_COLUMN_MUTATION = /* GraphQL */ `
+  mutation UpdateCustomColumn(
+    $projectID: ID!
+    $columnID: ID!
+    $input: UpdateCustomColumnInput!
+  ) {
+    updateCustomColumn(
+      projectID: $projectID
+      columnID: $columnID
+      updateCustomColumnInput: $input
+    ) {
+      ${CREATED_COLUMN_FIELDS}
+      ... on NumberCustomColumn {
+        ${CREATED_UNIT_FIELDS}
+      }
+      ... on DecimalNumberCustomColumn {
+        ${CREATED_UNIT_FIELDS}
+      }
+      ... on SingleSelectionDropListCustomColumn {
+        ${CREATED_DROP_LIST_FIELDS}
+      }
+      ... on MultipleSelectionDropListCustomColumn {
+        ${CREATED_DROP_LIST_FIELDS}
+      }
+    }
+  }
+`;

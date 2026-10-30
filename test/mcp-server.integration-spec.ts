@@ -176,6 +176,7 @@ describe('MCP Server integration (real tools, mocked network)', () => {
           'create_item', // task crud
           'search_tasks',
           'create_custom_column', // task custom fields
+          'update_custom_column',
           'create_project',
         ]),
       );

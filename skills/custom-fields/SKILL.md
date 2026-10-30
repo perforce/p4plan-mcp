@@ -23,7 +23,17 @@ The create_custom_column description covers sections and types. Extra rules:
 - Auto-assign (`autoAssignToUsers`/`autoAssignToUserGroups`) only works on singleSelectionDropList; tell the user multi-select can't.
 - `updateOn*` date flags need `updateOnlyFirstTime` (true = first time, false = every time).
 - `useForTimeReporting` replaces the project's time-reporting column (one for planning+backlog, one for QA): only set it when asked, and tell the user.
-- "Already exists" = name taken in that section (case-insensitive): tell the user. No formula columns, renames or deletes.
+- "Already exists" = name taken in that section (case-insensitive): tell the user. No formula columns or deletes.
+
+## Changing Columns
+
+update_custom_column changes one column in one section; only the parameters you pass change.
+- Find the column by ID or name, and options by option ID or current name (get_custom_columns).
+- Renaming the column, changing its unit or touching its options gives it a **new column ID**. Use the returned `columnId` from then on (values on items move with it).
+- Adding options: `addDropListItems` takes the same labels or objects as create_custom_column. Renaming an option keeps the items that use it.
+- Removing an option leaves its ID on the items that had it, with no option matching it. Confirm with the user first.
+- `dropListItemOrder` must list every option that remains, once; added options go last.
+- The column type can't be changed. A column that exists in several sections is changed in each section separately.
 
 ## Tool Mapping
 
@@ -33,6 +43,7 @@ The create_custom_column description covers sections and types. Extra rules:
 | Read task's custom field values | get_custom_fields    | taskId, onlySet              |
 | Set a custom field value        | set_custom_field     | taskId, customFieldId, value |
 | Add a column to a project       | create_custom_column | projectId, name, columnType  |
+| Rename or change a column       | update_custom_column | projectId, columnId          |
 
 ## Value Formats by Type
 

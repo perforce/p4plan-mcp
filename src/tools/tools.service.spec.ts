@@ -158,6 +158,7 @@ describe('ToolsService', () => {
           'start_task',
           'commit_to_sprint',
           'create_custom_column',
+          'update_custom_column',
         ]),
       );
       expect(destructive).not.toContain('create_item');
