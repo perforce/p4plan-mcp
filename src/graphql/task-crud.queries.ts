@@ -77,6 +77,11 @@ export const GET_TASKS_QUERY = /* GraphQL */ `
             name
           }
         }
+        releases {
+          id
+          name
+          date
+        }
       }
       ... on BacklogTask {
         backlogPriority
@@ -127,6 +132,14 @@ export const GET_TASKS_QUERY = /* GraphQL */ `
           }
           percentageAllocation
         }
+        releases {
+          id
+          name
+          date
+        }
+      }
+      ... on Release {
+        date
       }
     }
   }

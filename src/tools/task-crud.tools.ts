@@ -40,6 +40,18 @@ import {
  * - complete_task: Mark task completed
  * - start_task: Mark task in progress
  */
+interface TaskRelease {
+  id: string;
+  name: string;
+  date?: string;
+}
+
+// The "No release" tag isn't a real release, so the date the API returns for it means nothing
+function withoutNoReleaseDate(release: TaskRelease): TaskRelease {
+  if (release.id !== 'NoRelease') return release;
+  return { id: release.id, name: release.name };
+}
+
 @Injectable()
 export class TaskCrudTools extends TaskToolsBase {
   private readonly searchLimit: number;
@@ -59,7 +71,7 @@ export class TaskCrudTools extends TaskToolsBase {
       definition: {
         name: 'get_tasks',
         description:
-          'Get full details of one or more items by ID (max 20). Works for BacklogTask, ScheduledTask, Bug, Sprint, and Release. Returns status, assignments, workflow state, and all type-specific fields. Each item also returns localID — the number shown in the P4 Plan UI\'s "ID" column — alongside the database id. If the user quotes a UI number rather than a database id, resolve it with search_tasks using ID=<number> instead of guessing.',
+          'Get full details of one or more items by ID (max 20). Works for BacklogTask, ScheduledTask, Bug, Sprint, and Release. Returns status, assignments, workflow state, and all type-specific fields. A Release returns its date. Tasks and sprints return releases: the releases the item is tagged with — its own tags, or the ones it inherits from its parent; [{"id":"NoRelease"}] when it is set to no release. Each item also returns localID — the number shown in the P4 Plan UI\'s "ID" column — alongside the database id. If the user quotes a UI number rather than a database id, resolve it with search_tasks using ID=<number> instead of guessing.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -348,7 +360,7 @@ export class TaskCrudTools extends TaskToolsBase {
               type: 'array',
               items: { type: 'string' },
               description:
-                'Release IDs to tag the item to. Use "NoRelease" to clear inherited releases, "-1" to inherit parent releases (BacklogTask, Bug, ScheduledTask, Sprint)',
+                'Release IDs to tag the item to, replacing its current tags (get_tasks returns them in releases). Use "NoRelease" to clear inherited releases, "-1" to inherit parent releases (BacklogTask, Bug, ScheduledTask, Sprint)',
             },
 
             // -- BacklogTask & Bug --
@@ -539,10 +551,16 @@ export class TaskCrudTools extends TaskToolsBase {
         workflow?: { id: string; name: string };
         workflowStatus?: { id: string; name: string };
         assignedTo?: Array<{ user: { id: string; name: string } }>;
+        date?: string;
+        releases?: TaskRelease[];
       }>;
     }>(GET_TASKS_QUERY, { ids }, authToken);
 
-    const items = result.itemsByIDs;
+    const items = result.itemsByIDs.map((item) =>
+      item.releases
+        ? { ...item, releases: item.releases.map(withoutNoReleaseDate) }
+        : item,
+    );
     const response: Record<string, unknown> = { items };
     if (taskIds.length > MAX_IDS) {
       response.warning = `Only the first ${MAX_IDS} of ${taskIds.length} requested IDs were fetched. Pass fewer IDs or make multiple calls.`;

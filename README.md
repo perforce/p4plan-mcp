@@ -377,6 +377,7 @@ Tool arguments are parsed leniently, so less capable models succeed more often. 
 
 - **Parameters**: `taskIds` (array of strings, max 20) -- database item IDs, i.e. the `id` returned by other tools
 - Every item response includes both `id` (the database ID that all tools take) and `localID` (the number shown in the P4 Plan UI's "ID" column).
+- Releases include their `date`. Tasks and sprints include `releases`: the releases they're tagged with, their own or inherited from the parent (`NoRelease` when set to no release).
 - **Use cases**: Full item details, link inspection, batch retrieval of multiple items
 
 </details>

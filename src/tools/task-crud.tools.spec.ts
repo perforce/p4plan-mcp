@@ -74,6 +74,60 @@ describe('TaskCrudTools', () => {
   });
 
   describe('get_tasks', () => {
+    it('should ask for release dates and release tags', async () => {
+      mockGraphqlClient.query.mockResolvedValue({ itemsByIDs: [] });
+
+      await callTool('get_tasks', { taskIds: ['task-1'] });
+
+      const [query] = getQueryCall(mockGraphqlClient.query, 0);
+      expect(query).toMatch(/\.\.\. on Release \{\s*date\s*\}/);
+      expect(query.match(/releases \{\s*id\s*name\s*date\s*\}/g)).toHaveLength(
+        2,
+      );
+    });
+
+    it('should return release dates and release tags', async () => {
+      mockGraphqlClient.query.mockResolvedValue({
+        itemsByIDs: [
+          {
+            id: 'release-1',
+            name: '2026.4',
+            projectID: 'p-1',
+            date: '2026-12-01',
+          },
+          {
+            id: 'task-1',
+            name: 'Finding',
+            projectID: 'p-1',
+            releases: [{ id: 'release-1', name: '2026.4', date: '2026-12-01' }],
+          },
+          {
+            id: 'task-2',
+            name: 'Not shipping',
+            projectID: 'p-1',
+            releases: [
+              { id: 'NoRelease', name: 'No Release', date: '1970-01-01' },
+            ],
+          },
+        ],
+      });
+
+      const result = await callTool('get_tasks', {
+        taskIds: ['release-1', 'task-1', 'task-2'],
+      });
+
+      const data = parseToolResult<{ items: Array<Record<string, unknown>> }>(
+        result,
+      );
+      expect(data.items[0].date).toBe('2026-12-01');
+      expect(data.items[1].releases).toEqual([
+        { id: 'release-1', name: '2026.4', date: '2026-12-01' },
+      ]);
+      expect(data.items[2].releases).toEqual([
+        { id: 'NoRelease', name: 'No Release' },
+      ]);
+    });
+
     it('should return task details for a single ID', async () => {
       mockGraphqlClient.query.mockResolvedValue({
         itemsByIDs: [
