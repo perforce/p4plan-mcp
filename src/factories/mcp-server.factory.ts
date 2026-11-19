@@ -103,15 +103,23 @@ function coerceEnum(
   return matchEnumValue(text, enumValues, aliases) ?? text;
 }
 
-function coerceArray(value: unknown, splitCommaLists: boolean): unknown {
+/**
+ * How a plain string sent for an array is read: 'split' on commas, as one
+ * 'single' entry (for values that may contain commas, such as option labels),
+ * or 'none' (left for validation to reject).
+ */
+type StringToArray = 'split' | 'single' | 'none';
+
+function coerceArray(value: unknown, stringToArray: StringToArray): unknown {
   const parsed = parseJsonString(parseJsonString(value, '['), '{');
   if (Array.isArray(parsed) || parsed === undefined || parsed === null) {
     return parsed;
   }
   if (typeof parsed === 'string') {
-    if (!splitCommaLists || looksLikeJson(parsed) || !parsed.trim()) {
+    if (stringToArray === 'none' || looksLikeJson(parsed) || !parsed.trim()) {
       return parsed;
     }
+    if (stringToArray === 'single') return [parsed.trim()];
     return parsed
       .split(',')
       .map((item) => item.trim())
@@ -162,8 +170,15 @@ function buildZodSchema(property: Record<string, unknown>): z.ZodTypeAny {
       return z.preprocess(coerceBoolean, z.boolean());
     case 'array': {
       const items = property.items as Record<string, unknown> | undefined;
+      // keepCommas: a plain string is one entry, never split on commas.
+      const stringToArray: StringToArray =
+        items && isPlainStringList(items)
+          ? property.keepCommas === true
+            ? 'single'
+            : 'split'
+          : 'none';
       return z.preprocess(
-        (value) => coerceArray(value, items ? isPlainStringList(items) : false),
+        (value) => coerceArray(value, stringToArray),
         items ? z.array(jsonSchemaPropertyToZod(items)) : z.array(z.unknown()),
       );
     }
@@ -237,12 +252,9 @@ export function registerTools(
         annotations: tool.annotations,
       },
       async (args) => {
-        const result = await toolsService.callTool(
-          tool.name,
-          args as Record<string, unknown>,
-          authToken,
-          { listRoots: () => listClientRoots(mcpServer) },
-        );
+        const result = await toolsService.callTool(tool.name, args, authToken, {
+          listRoots: () => listClientRoots(mcpServer),
+        });
         return {
           content: result.content.map((content) => {
             if (content.type === 'image') {

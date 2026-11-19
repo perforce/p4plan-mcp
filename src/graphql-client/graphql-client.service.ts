@@ -105,7 +105,7 @@ export function contentDispositionFileName(fileName: string): string {
 
 function restErrorText(data: unknown): string | undefined {
   if (data && typeof data === 'object' && 'message' in data) {
-    const message = (data as { message: unknown }).message;
+    const message = data.message;
     if (Array.isArray(message)) return message.join(', ');
     if (typeof message === 'string') return message;
   }

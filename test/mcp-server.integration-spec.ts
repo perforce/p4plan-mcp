@@ -176,6 +176,7 @@ describe('MCP Server integration (real tools, mocked network)', () => {
           'create_item', // task crud
           'search_tasks',
           'create_custom_column', // task custom fields
+          'update_custom_column',
           'create_project',
         ]),
       );
@@ -405,6 +406,67 @@ describe('MCP Server integration (real tools, mocked network)', () => {
       expect(result.isError).toBeFalsy();
       const [query] = mockQuery.mock.calls[1] as [string];
       expect(query).toContain(expectedMutation);
+    });
+
+    const riskColumn = {
+      columns: [
+        {
+          id: '30',
+          projectID: '100',
+          name: 'Risk',
+          readOnly: false,
+          __typename: 'SingleSelectionDropListCustomColumn',
+          activated: true,
+          items: [
+            { id: '1', name: 'Yes' },
+            { id: '2', name: 'Yes, with caveats' },
+          ],
+        },
+      ],
+    };
+
+    it('shows the guided error for an option change without an option', async () => {
+      mockQuery.mockResolvedValueOnce(riskColumn);
+
+      const result = asResult(
+        await client.callTool({
+          name: 'update_custom_column',
+          arguments: {
+            projectId: '100',
+            columnId: 'Risk',
+            updateDropListItems: [{ name: 'Severe' }],
+          },
+        }),
+      );
+
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toContain(
+        "updateDropListItems[0] needs 'option' (the option ID or current name)",
+      );
+    });
+
+    it('keeps commas in an option label sent as one string', async () => {
+      mockQuery
+        .mockResolvedValueOnce(riskColumn)
+        .mockResolvedValueOnce({ updateCustomColumn: { id: '31' } });
+
+      const result = asResult(
+        await client.callTool({
+          name: 'update_custom_column',
+          arguments: {
+            projectId: '100',
+            columnId: 'Risk',
+            removeDropListItems: 'Yes, with caveats',
+          },
+        }),
+      );
+
+      expect(result.isError).toBeFalsy();
+      const [, variables] = mockQuery.mock.calls[1] as [
+        string,
+        { input: Record<string, unknown> },
+      ];
+      expect(variables.input).toEqual({ removeDropListItemIDs: ['2'] });
     });
 
     it('rejects drop-list options sent as one comma-separated string', async () => {

@@ -667,7 +667,7 @@ export class TaskCrudTools extends TaskToolsBase {
       project: { id: string; name: string; backlog: { id: string } };
     }>(GET_PROJECT_BACKLOG_QUERY, { id: projectId }, authToken);
 
-    const taskInput: Record<string, unknown> = { name: args.name as string };
+    const taskInput: Record<string, unknown> = { name: args.name };
     if (args.priority) taskInput.backlogPriority = args.priority;
     if (args.parentItemId) taskInput.indentationLevel = 1;
 
@@ -713,7 +713,7 @@ export class TaskCrudTools extends TaskToolsBase {
       project: { id: string; name: string; qa: { id: string } };
     }>(GET_PROJECT_QA_QUERY, { id: projectId }, authToken);
 
-    const bugInput: Record<string, unknown> = { name: args.name as string };
+    const bugInput: Record<string, unknown> = { name: args.name };
     if (args.detailedDescription)
       bugInput.detailedDescription = args.detailedDescription;
     if (args.stepsToReproduce)
@@ -761,7 +761,7 @@ export class TaskCrudTools extends TaskToolsBase {
     validateRequired(args, ['projectId'], 'create_item(scheduled_task)');
     const projectId = args.projectId as string;
 
-    const taskInput: Record<string, unknown> = { name: args.name as string };
+    const taskInput: Record<string, unknown> = { name: args.name };
     if (args.estimatedDays !== undefined)
       taskInput.estimatedDays = args.estimatedDays;
     if (args.start) taskInput.start = args.start;
@@ -809,7 +809,7 @@ export class TaskCrudTools extends TaskToolsBase {
     validateRequired(args, ['projectId'], 'create_item(sprint)');
     const projectId = args.projectId as string;
 
-    const sprintInput: Record<string, unknown> = { name: args.name as string };
+    const sprintInput: Record<string, unknown> = { name: args.name };
     if (args.start) sprintInput.start = args.start;
     if (args.finish) sprintInput.finish = args.finish;
 
@@ -859,7 +859,7 @@ export class TaskCrudTools extends TaskToolsBase {
     validateRequired(args, ['projectId'], 'create_item(release)');
     const projectId = args.projectId as string;
 
-    const releaseInput: Record<string, unknown> = { name: args.name as string };
+    const releaseInput: Record<string, unknown> = { name: args.name };
     if (args.date) releaseInput.date = args.date;
 
     const vars: Record<string, unknown> = {
@@ -902,7 +902,7 @@ export class TaskCrudTools extends TaskToolsBase {
     validateRequired(args, ['sprintId'], 'create_item(sprint_task)');
     const sprintId = args.sprintId as string;
 
-    const taskInput: Record<string, unknown> = { name: args.name as string };
+    const taskInput: Record<string, unknown> = { name: args.name };
     if (args.priority) taskInput.backlogPriority = args.priority;
     if (args.parentItemId) taskInput.indentationLevel = 1;
 
