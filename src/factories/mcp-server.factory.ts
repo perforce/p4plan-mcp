@@ -252,12 +252,9 @@ export function registerTools(
         annotations: tool.annotations,
       },
       async (args) => {
-        const result = await toolsService.callTool(
-          tool.name,
-          args as Record<string, unknown>,
-          authToken,
-          { listRoots: () => listClientRoots(mcpServer) },
-        );
+        const result = await toolsService.callTool(tool.name, args, authToken, {
+          listRoots: () => listClientRoots(mcpServer),
+        });
         return {
           content: result.content.map((content) => {
             if (content.type === 'image') {

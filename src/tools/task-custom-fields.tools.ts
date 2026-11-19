@@ -931,8 +931,8 @@ export class TaskCustomFieldsTools extends TaskToolsBase {
 
     const input: Record<string, unknown> = {
       name,
-      readOnly: (args.readOnly as boolean | undefined) ?? false,
-      activated: (args.activated as boolean | undefined) ?? true,
+      readOnly: args.readOnly ?? false,
+      activated: args.activated ?? true,
     };
     for (const [parameter, columnTypes] of Object.entries(
       TYPE_SPECIFIC_PARAMETERS,
