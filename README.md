@@ -450,7 +450,7 @@ Tool arguments are parsed leniently, so less capable models succeed more often. 
   <summary><strong><code>update_custom_column</code></strong> - Change an existing custom column: rename it, change its settings or its drop-list options</summary>
 
 - **Parameters**: `projectId`, `columnId` (ID or name), and any of `name`, `activated`, `readOnly`, type-specific `unitName`, `updateOn*`/`updateOnlyFirstTime`, `useForTimeReporting`/`updateWorkRemaining`, and for drop lists `addDropListItems`, `updateDropListItems`, `removeDropListItems`, `dropListItemOrder` (options by ID or current name)
-- **Use cases**: Keep a drop list in step with its data, rename or lock a column. Requires main project manager rights. Renaming a column or changing its options gives it a new ID, returned as `columnId` with `previousColumnId`
+- **Use cases**: Keep a drop list in step with its data, rename or lock a column. Requires main project manager rights. Renaming a column or changing its options can give it a new ID, returned as `columnId` with `previousColumnId` and `columnIdChanged`
 
 </details>
 

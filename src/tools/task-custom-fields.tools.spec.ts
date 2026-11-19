@@ -384,6 +384,198 @@ describe('TaskCustomFieldsTools', () => {
         'Changing custom columns requires main project manager rights in project 100',
       );
     });
+
+    describe('drop lists with number labels', () => {
+      const storyPoints = {
+        columns: [
+          {
+            id: '40',
+            projectID: '100',
+            name: 'Points',
+            readOnly: false,
+            __typename: 'SingleSelectionDropListCustomColumn',
+            activated: true,
+            items: [
+              { id: '1', name: '1' },
+              { id: '2', name: '2' },
+              { id: '3', name: '3' },
+              { id: '4', name: '5' },
+              { id: '5', name: '8' },
+              { id: '6', name: '13' },
+            ],
+          },
+        ],
+      };
+
+      it('should reject a label that is also another option ID', async () => {
+        mockGraphqlClient.query.mockResolvedValueOnce(storyPoints);
+
+        await expect(
+          callTool('update_custom_column', {
+            projectId: '100',
+            columnId: 'Points',
+            removeDropListItems: ['5'],
+          }),
+        ).rejects.toThrow(
+          '"5" is both the label of option ID 4 and the ID of option "8" in "Points". Pass "name:5" for the option labelled 5, or "id:5" for option "8"',
+        );
+        expect(mockGraphqlClient.query).toHaveBeenCalledTimes(1);
+      });
+
+      it('should resolve name: and id: prefixes and unclashing labels', async () => {
+        mockGraphqlClient.query
+          .mockResolvedValueOnce(storyPoints)
+          .mockResolvedValueOnce({ updateCustomColumn: { id: '41' } });
+
+        await callTool('update_custom_column', {
+          projectId: '100',
+          columnId: 'Points',
+          updateDropListItems: [{ option: 'name:5', name: 'Five' }],
+          removeDropListItems: ['id:5', '13'],
+        });
+
+        expect(mutationVariables().input).toEqual({
+          updateDropListItems: [{ id: '4', name: 'Five' }],
+          removeDropListItemIDs: ['5', '6'],
+        });
+      });
+    });
+
+    it('should reject a rename to another column name in the section', async () => {
+      mockGraphqlClient.query.mockResolvedValueOnce(projectColumns);
+
+      await expect(
+        callTool('update_custom_column', {
+          projectId: '100',
+          columnId: 'Risk',
+          name: 'notes',
+        }),
+      ).rejects.toThrow(
+        'update_custom_column: column "Notes" already exists in project 100 (column ID 11, TextCustomColumn)',
+      );
+      expect(mockGraphqlClient.query).toHaveBeenCalledTimes(1);
+    });
+
+    it('should allow a change of case to the column own name', async () => {
+      mockGraphqlClient.query
+        .mockResolvedValueOnce(projectColumns)
+        .mockResolvedValueOnce({ updateCustomColumn: { id: '11' } });
+
+      const result = await callTool('update_custom_column', {
+        projectId: '100',
+        columnId: 'Notes',
+        name: 'NOTES',
+      });
+
+      expect(mutationVariables().input).toEqual({ name: 'NOTES' });
+      expect(
+        parseToolResult<{ columnIdChanged: boolean }>(result).columnIdChanged,
+      ).toBe(false);
+    });
+
+    it('should warn when a removed option ID can be given to a later option', async () => {
+      mockGraphqlClient.query
+        .mockResolvedValueOnce(projectColumns)
+        .mockResolvedValueOnce({ updateCustomColumn: { id: '31' } });
+
+      const result = await callTool('update_custom_column', {
+        projectId: '100',
+        columnId: 'Risk',
+        removeDropListItems: ['High', 'Low'],
+      });
+
+      const parsed = parseToolResult<{ warning?: string }>(result);
+      expect(parsed.warning).toContain('Removed "High" (ID 3)');
+      expect(parsed.warning).not.toContain('"Low"');
+    });
+
+    it('should not warn about reused IDs when options are added in the same call', async () => {
+      mockGraphqlClient.query
+        .mockResolvedValueOnce(projectColumns)
+        .mockResolvedValueOnce({ updateCustomColumn: { id: '31' } });
+
+      const result = await callTool('update_custom_column', {
+        projectId: '100',
+        columnId: 'Risk',
+        removeDropListItems: ['High'],
+        addDropListItems: ['Critical'],
+      });
+
+      expect(
+        parseToolResult<{ warning?: string }>(result).warning,
+      ).toBeUndefined();
+    });
+
+    it('should skip an empty dropListItemOrder like the other lists', async () => {
+      mockGraphqlClient.query
+        .mockResolvedValueOnce(projectColumns)
+        .mockResolvedValueOnce({ updateCustomColumn: { id: '31' } });
+
+      await callTool('update_custom_column', {
+        projectId: '100',
+        columnId: 'Risk',
+        addDropListItems: ['Critical'],
+        dropListItemOrder: [],
+      });
+
+      expect(mutationVariables().input).toEqual({
+        addDropListItems: [{ name: 'Critical', icon: 'default' }],
+      });
+    });
+
+    it('should order options by the new names given in the same call', async () => {
+      mockGraphqlClient.query
+        .mockResolvedValueOnce(projectColumns)
+        .mockResolvedValueOnce({ updateCustomColumn: { id: '31' } });
+
+      await callTool('update_custom_column', {
+        projectId: '100',
+        columnId: 'Risk',
+        updateDropListItems: [{ option: 'High', name: 'Severe' }],
+        dropListItemOrder: ['Severe', 'Medium', 'Low'],
+      });
+
+      expect(mutationVariables().input.dropListItemOrder).toEqual([
+        '3',
+        '2',
+        '1',
+      ]);
+    });
+
+    it('should read option labels with commas whole and split other comma lists', async () => {
+      const caveats = {
+        columns: [
+          {
+            id: '50',
+            projectID: '100',
+            name: 'Approved',
+            readOnly: false,
+            __typename: 'SingleSelectionDropListCustomColumn',
+            activated: true,
+            items: [
+              { id: '1', name: 'Yes' },
+              { id: '2', name: 'Yes, with caveats' },
+              { id: '3', name: 'No' },
+            ],
+          },
+        ],
+      };
+      mockGraphqlClient.query
+        .mockResolvedValueOnce(caveats)
+        .mockResolvedValueOnce({ updateCustomColumn: { id: '51' } });
+
+      await callTool('update_custom_column', {
+        projectId: '100',
+        columnId: 'Approved',
+        removeDropListItems: ['Yes, with caveats'],
+        dropListItemOrder: ['No, Yes'],
+      });
+
+      expect(mutationVariables().input).toEqual({
+        removeDropListItemIDs: ['2'],
+        dropListItemOrder: ['3', '1'],
+      });
+    });
   });
 
   describe('get_custom_fields', () => {
