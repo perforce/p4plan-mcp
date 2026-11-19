@@ -52,7 +52,7 @@ export type QueryCall = [
 export function parseToolResult<T = Record<string, unknown>>(
   result: McpToolResult,
 ): T {
-  return JSON.parse(result.content[0].text!) as unknown as T;
+  return JSON.parse(result.content[0].text!) as T;
 }
 
 /**
