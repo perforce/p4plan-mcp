@@ -77,6 +77,11 @@ export const GET_TASKS_QUERY = /* GraphQL */ `
             name
           }
         }
+        releases {
+          id
+          name
+          date
+        }
       }
       ... on BacklogTask {
         backlogPriority
@@ -127,10 +132,27 @@ export const GET_TASKS_QUERY = /* GraphQL */ `
           }
           percentageAllocation
         }
+        releases {
+          id
+          name
+          date
+        }
+      }
+      ... on Release {
+        date
       }
     }
   }
 `;
+
+/**
+ * GET_TASKS_QUERY without the release tags of tasks and sprints, for when
+ * reading one item's tags fails the whole query.
+ */
+export const GET_TASKS_WITHOUT_RELEASES_QUERY = GET_TASKS_QUERY.replace(
+  /\n\s*releases \{\s*id\s*name\s*date\s*\}/g,
+  '',
+);
 
 export const CREATE_BACKLOG_TASKS_MUTATION = /* GraphQL */ `
   mutation CreateBacklogTasks(

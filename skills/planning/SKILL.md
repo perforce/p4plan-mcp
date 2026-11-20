@@ -21,6 +21,8 @@ The **Planning** section contains sprints, scheduled tasks, and releases.
 - To find releases: call search_tasks with findQuery e.g. Itemtype="Release", or use get_tasks on a known release ID.
 - Release status is **derived** automatically from the status of its tagged items.
 - Tags on parent items are inherited by children; child tags override parent tags.
+- get_tasks returns a release's `date`, and an item's effective tags in `releases`: its own, or inherited from its parent or, for a committed item, from its backlog item (not marked which), without releases the user can't access. `{"id":"NoRelease","name":"No Release"}` = set to no release; `[]` = nothing tagged or inherited.
+- Set tags with update_item `releaseIDs`, which replaces the item's own tags: `["NoRelease"]` = no release, `["-1"]` or `[]` = inherit from the parent again (each only on its own). Don't send `releases` back to keep the tags: inherited tags become the item's own and stop following the parent, and hidden releases are dropped.
 
 ## Tool Mapping
 

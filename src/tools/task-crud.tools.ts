@@ -25,6 +25,7 @@ import {
   UPDATE_SPRINT_MUTATION,
   UPDATE_RELEASE_MUTATION,
   GET_TASKS_QUERY,
+  GET_TASKS_WITHOUT_RELEASES_QUERY,
   UPDATE_ITEM_RETURN_FIELDS,
   UPDATE_STATUS_RETURN_FIELDS,
 } from '../graphql';
@@ -40,6 +41,43 @@ import {
  * - complete_task: Mark task completed
  * - start_task: Mark task in progress
  */
+interface TaskRelease {
+  id: string;
+  name: string;
+  date?: string;
+}
+
+// The "No release" tag isn't a real release, so the date the API returns for it means nothing
+function withoutNoReleaseDate(release: TaskRelease): TaskRelease {
+  if (release.id !== 'NoRelease') return release;
+  return { id: release.id, name: release.name };
+}
+
+/**
+ * The API reads releaseIDs as: "NoRelease" anywhere = no release (every other
+ * ID is ignored), "-1" entries are skipped, and [] = inherit from the parent.
+ * A mix of a special value and release IDs would be silently cut down, so it
+ * is rejected. Spellings like "No Release" are read as "NoRelease".
+ */
+function normalizeReleaseIds(value: unknown, toolName: string): string[] {
+  if (!Array.isArray(value)) {
+    throw new Error(`${toolName}: 'releaseIDs' must be an array of IDs`);
+  }
+  const ids = value.map((id) => {
+    const text = String(id).trim();
+    return text.replace(/[\s_-]/g, '').toLowerCase() === 'norelease'
+      ? 'NoRelease'
+      : text;
+  });
+  const special = ids.find((id) => id === 'NoRelease' || id === '-1');
+  if (special !== undefined && ids.length > 1) {
+    throw new Error(
+      `${toolName}: "${special}" must be the only entry in releaseIDs — the API ignores it or the other IDs when they are mixed. Pass ["NoRelease"] for no release, ["-1"] (or []) to inherit from the parent, or only release IDs to tag the item to them`,
+    );
+  }
+  return ids;
+}
+
 @Injectable()
 export class TaskCrudTools extends TaskToolsBase {
   private readonly searchLimit: number;
@@ -59,7 +97,7 @@ export class TaskCrudTools extends TaskToolsBase {
       definition: {
         name: 'get_tasks',
         description:
-          'Get full details of one or more items by ID (max 20). Works for BacklogTask, ScheduledTask, Bug, Sprint, and Release. Returns status, assignments, workflow state, and all type-specific fields. Each item also returns localID — the number shown in the P4 Plan UI\'s "ID" column — alongside the database id. If the user quotes a UI number rather than a database id, resolve it with search_tasks using ID=<number> instead of guessing.',
+          'Get full details of one or more items by ID (max 20). Works for BacklogTask, ScheduledTask, Bug, Sprint, and Release. Returns status, assignments, workflow state, and all type-specific fields. A Release returns its date. Tasks and sprints return releases: the releases the item is effectively tagged with — its own tags, or tags inherited from its parent or, for a committed item, from its backlog item (which of these is not shown), leaving out releases you cannot access. [{"id":"NoRelease","name":"No Release"}] = set to no release; [] = nothing tagged or inherited, or only releases you cannot access. Do not send releases back as update_item releaseIDs to keep the tags: that turns inherited tags into the item own tags and drops the ones left out. Each item also returns localID — the number shown in the P4 Plan UI\'s "ID" column — alongside the database id. If the user quotes a UI number rather than a database id, resolve it with search_tasks using ID=<number> instead of guessing.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -348,7 +386,7 @@ export class TaskCrudTools extends TaskToolsBase {
               type: 'array',
               items: { type: 'string' },
               description:
-                'Release IDs to tag the item to. Use "NoRelease" to clear inherited releases, "-1" to inherit parent releases (BacklogTask, Bug, ScheduledTask, Sprint)',
+                'Release IDs to tag the item to (BacklogTask, Bug, ScheduledTask, Sprint). Replaces all of the item own tags. ["NoRelease"] = no release, overriding inherited ones; ["-1"] or [] = inherit from the parent again. "NoRelease" and "-1" must be the only entry. get_tasks releases shows the effective tags, including inherited ones and without releases you cannot access, so adding to that list can pin inherited tags and drop hidden ones — tell the user when you do',
             },
 
             // -- BacklogTask & Bug --
@@ -508,7 +546,7 @@ export class TaskCrudTools extends TaskToolsBase {
     const MAX_IDS = 20;
     const ids = taskIds.slice(0, MAX_IDS);
 
-    const result = await this.graphqlClient.query<{
+    type GetTasksResult = {
       itemsByIDs: Array<{
         id: string;
         localID: string;
@@ -539,13 +577,45 @@ export class TaskCrudTools extends TaskToolsBase {
         workflow?: { id: string; name: string };
         workflowStatus?: { id: string; name: string };
         assignedTo?: Array<{ user: { id: string; name: string } }>;
+        date?: string;
+        releases?: TaskRelease[];
       }>;
-    }>(GET_TASKS_QUERY, { ids }, authToken);
+    };
 
-    const items = result.itemsByIDs;
+    // Release tags are read per item, and one failure fails the whole query.
+    // Rather than lose every item, retry once without them.
+    let result: GetTasksResult;
+    let releasesError: string | undefined;
+    try {
+      result = await this.graphqlClient.query<GetTasksResult>(
+        GET_TASKS_QUERY,
+        { ids },
+        authToken,
+      );
+    } catch (error) {
+      try {
+        result = await this.graphqlClient.query<GetTasksResult>(
+          GET_TASKS_WITHOUT_RELEASES_QUERY,
+          { ids },
+          authToken,
+        );
+      } catch {
+        throw error;
+      }
+      releasesError = error instanceof Error ? error.message : String(error);
+    }
+
+    const items = result.itemsByIDs.map((item) =>
+      item.releases
+        ? { ...item, releases: item.releases.map(withoutNoReleaseDate) }
+        : item,
+    );
     const response: Record<string, unknown> = { items };
     if (taskIds.length > MAX_IDS) {
       response.warning = `Only the first ${MAX_IDS} of ${taskIds.length} requested IDs were fetched. Pass fewer IDs or make multiple calls.`;
+    }
+    if (releasesError !== undefined) {
+      response.releasesWarning = `Release tags could not be read for these items (${releasesError}), so they have no releases field. Call get_tasks on fewer IDs to find the item that fails.`;
     }
 
     return {
@@ -1016,7 +1086,11 @@ export class TaskCrudTools extends TaskToolsBase {
     if (args.hyperlink !== undefined) updateInput.hyperlink = args.hyperlink;
     if (args.confidence !== undefined) updateInput.confidence = args.confidence;
     if (args.risk !== undefined) updateInput.risk = args.risk;
-    if (args.releaseIDs !== undefined) updateInput.releaseIDs = args.releaseIDs;
+    if (args.releaseIDs !== undefined)
+      updateInput.releaseIDs = normalizeReleaseIds(
+        args.releaseIDs,
+        'update_item',
+      );
 
     const allocations = args.allocations as
       | {
@@ -1131,7 +1205,8 @@ export class TaskCrudTools extends TaskToolsBase {
     if (args.workflowStatusId !== undefined)
       input.workflowStatusID = args.workflowStatusId;
     if (args.workflowID !== undefined) input.workflowID = args.workflowID;
-    if (args.releaseIDs !== undefined) input.releaseIDs = args.releaseIDs;
+    if (args.releaseIDs !== undefined)
+      input.releaseIDs = normalizeReleaseIds(args.releaseIDs, 'update_item');
 
     // Assignment: pass through assignedTo, defaulting percentageAllocation to 100
     if (args.assignedTo !== undefined) {
