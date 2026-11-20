@@ -377,7 +377,7 @@ Tool arguments are parsed leniently, so less capable models succeed more often. 
 
 - **Parameters**: `taskIds` (array of strings, max 20) -- database item IDs, i.e. the `id` returned by other tools
 - Every item response includes both `id` (the database ID that all tools take) and `localID` (the number shown in the P4 Plan UI's "ID" column).
-- Releases include their `date`. Tasks and sprints include `releases`: the releases they're tagged with, their own or inherited from the parent (`NoRelease` when set to no release).
+- Releases include their `date`. Tasks and sprints include `releases`: the releases they're effectively tagged with, their own or inherited from the parent or, for a committed item, its backlog item, without releases the user can't access (`NoRelease` when set to no release, `[]` when nothing is tagged or inherited). If reading the tags fails, the items are returned without `releases` and with a `releasesWarning`.
 - **Use cases**: Full item details, link inspection, batch retrieval of multiple items
 
 </details>

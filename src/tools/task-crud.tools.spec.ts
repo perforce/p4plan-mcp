@@ -128,6 +128,44 @@ describe('TaskCrudTools', () => {
       ]);
     });
 
+    it('should return the items without releases when reading them fails', async () => {
+      mockGraphqlClient.query
+        .mockRejectedValueOnce(
+          new Error(
+            'GraphQL Error: An error occured while getting the task field',
+          ),
+        )
+        .mockResolvedValueOnce({
+          itemsByIDs: [{ id: 'task-1', name: 'Finding', projectID: 'p-1' }],
+        });
+
+      const result = await callTool('get_tasks', { taskIds: ['task-1'] });
+
+      const [retryQuery] = getQueryCall(mockGraphqlClient.query, 1);
+      expect(retryQuery).not.toContain('releases');
+      expect(retryQuery).toMatch(/\.\.\. on Release \{\s*date\s*\}/);
+      const data = parseToolResult<{
+        items: Array<Record<string, unknown>>;
+        releasesWarning: string;
+      }>(result);
+      expect(data.items).toEqual([
+        { id: 'task-1', name: 'Finding', projectID: 'p-1' },
+      ]);
+      expect(data.releasesWarning).toContain(
+        'Release tags could not be read for these items (GraphQL Error: An error occured while getting the task field)',
+      );
+    });
+
+    it('should throw the first error when the retry without releases fails too', async () => {
+      mockGraphqlClient.query
+        .mockRejectedValueOnce(new Error('GraphQL Error: Invalid item ID'))
+        .mockRejectedValueOnce(new Error('GraphQL Error: retry failed'));
+
+      await expect(
+        callTool('get_tasks', { taskIds: ['bad-id'] }),
+      ).rejects.toThrow('GraphQL Error: Invalid item ID');
+    });
+
     it('should return task details for a single ID', async () => {
       mockGraphqlClient.query.mockResolvedValue({
         itemsByIDs: [
@@ -1183,6 +1221,62 @@ describe('TaskCrudTools', () => {
             ],
           },
         });
+      });
+    });
+
+    describe('releaseIDs', () => {
+      it.each([
+        ['BacklogTask', 'updateBacklogTask'],
+        ['Sprint', 'updateSprint'],
+      ])(
+        'should reject NoRelease mixed with release IDs on a %s',
+        async (typename) => {
+          mockGraphqlClient.query.mockResolvedValueOnce({
+            item: { __typename: typename },
+          });
+
+          await expect(
+            callTool('update_item', {
+              itemId: 'i-1',
+              releaseIDs: ['NoRelease', 'r-2'],
+            }),
+          ).rejects.toThrow(
+            'update_item: "NoRelease" must be the only entry in releaseIDs',
+          );
+          expect(mockGraphqlClient.query).toHaveBeenCalledTimes(1);
+        },
+      );
+
+      it('should reject -1 mixed with release IDs', async () => {
+        mockGraphqlClient.query.mockResolvedValueOnce({
+          item: { __typename: 'Bug' },
+        });
+
+        await expect(
+          callTool('update_item', { itemId: 'b-1', releaseIDs: ['r-1', '-1'] }),
+        ).rejects.toThrow('"-1" must be the only entry in releaseIDs');
+      });
+
+      it.each([
+        [['No Release'], ['NoRelease']],
+        [['no_release'], ['NoRelease']],
+        [['-1'], ['-1']],
+        [[], []],
+        [
+          [' r-1 ', 'r-2'],
+          ['r-1', 'r-2'],
+        ],
+      ])('should send %p as %p', async (releaseIDs, expected) => {
+        mockGraphqlClient.query
+          .mockResolvedValueOnce({ item: { __typename: 'ScheduledTask' } })
+          .mockResolvedValueOnce({ updateScheduledTask: { id: 't-1' } });
+
+        await callTool('update_item', { itemId: 't-1', releaseIDs });
+
+        const [, variables] = getLastQueryCall(mockGraphqlClient.query);
+        expect(
+          (variables as { input: { releaseIDs: string[] } }).input.releaseIDs,
+        ).toEqual(expected);
       });
     });
 

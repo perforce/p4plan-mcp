@@ -469,6 +469,25 @@ describe('MCP Server integration (real tools, mocked network)', () => {
       expect(variables.input).toEqual({ removeDropListItemIDs: ['2'] });
     });
 
+    it('rejects NoRelease mixed with a release ID sent as one string', async () => {
+      mockQuery.mockResolvedValueOnce({
+        item: { __typename: 'ScheduledTask' },
+      });
+
+      const result = asResult(
+        await client.callTool({
+          name: 'update_item',
+          arguments: { itemId: '54230', releaseIDs: 'NoRelease, 54226' },
+        }),
+      );
+
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toContain(
+        '"NoRelease" must be the only entry in releaseIDs',
+      );
+      expect(mockQuery).toHaveBeenCalledTimes(1);
+    });
+
     it('rejects drop-list options sent as one comma-separated string', async () => {
       const result = asResult(
         await client.callTool({
