@@ -387,6 +387,29 @@ export const GET_ASSIGNABLE_USERS_AND_GROUPS_QUERY = /* GraphQL */ `
   }
 `;
 
+// The groups assignable in a project: project-specific and available global
+// groups. project.userGroups would leave out the project-specific ones.
+export const LIST_PROJECT_GROUPS_QUERY = /* GraphQL */ `
+  query ListProjectGroups($id: ID!) {
+    projectAvailableUsersAndGroups(projectID: $id) {
+      __typename
+      ... on UserGroup {
+        id
+        name
+        sortName
+        project {
+          id
+          name
+        }
+        users {
+          id
+          name
+        }
+      }
+    }
+  }
+`;
+
 const CREATED_COLUMN_FIELDS = /* GraphQL */ `
   id
   projectID

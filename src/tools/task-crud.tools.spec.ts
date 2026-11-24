@@ -191,6 +191,137 @@ describe('TaskCrudTools', () => {
       expect(data.items[0].name).toBe('Test Task');
     });
 
+    it('should surface group assignees alongside user assignees', async () => {
+      mockGraphqlClient.query.mockResolvedValue({
+        itemsByIDs: [
+          {
+            id: 'task-1',
+            name: 'Team Task',
+            projectID: 'proj-1',
+            status: 'notDone',
+            createdOn: '2026-01-01',
+            lastUpdatedOn: '2026-01-02',
+            assignedTo: [{ user: { id: 'u-1', name: 'Alice' } }],
+            assignedGroups: [
+              {
+                id: 'g-1',
+                name: 'Audio',
+                users: [
+                  { id: 'u-2', name: 'Bob' },
+                  { id: 'u-3', name: 'Carol' },
+                ],
+              },
+            ],
+          },
+        ],
+      });
+
+      const result = await callTool('get_tasks', { taskIds: ['task-1'] });
+      const data = parseToolResult<{
+        items: Array<{
+          assignedTo: unknown[];
+          assignedGroups: Array<{ id: string; name: string; users: unknown[] }>;
+        }>;
+      }>(result);
+
+      expect(data.items[0].assignedTo).toHaveLength(1);
+      expect(data.items[0].assignedGroups).toHaveLength(1);
+      expect(data.items[0].assignedGroups[0].id).toBe('g-1');
+      expect(data.items[0].assignedGroups[0].name).toBe('Audio');
+      expect(data.items[0].assignedGroups[0].users).toHaveLength(2);
+    });
+
+    it('should leave users who are only there through a group out of assignedTo', async () => {
+      mockGraphqlClient.query.mockResolvedValue({
+        itemsByIDs: [
+          {
+            id: 'task-2',
+            name: 'Group Task',
+            projectID: 'proj-1',
+            status: 'notDone',
+            createdOn: '2026-01-01',
+            lastUpdatedOn: '2026-01-02',
+            // Bob is there only through the group; Alice is in the group and
+            // also assigned directly; Erin is assigned directly
+            assignedTo: [
+              { user: { id: 'u-2', name: 'Bob' }, viaGroup: true },
+              { user: { id: 'u-1', name: 'Alice' }, viaGroup: false },
+              { user: { id: 'u-5', name: 'Erin' }, viaGroup: false },
+            ],
+            assignedGroups: [
+              {
+                id: 'g-1',
+                name: 'Audio',
+                users: [
+                  { id: 'u-2', name: 'Bob' },
+                  null,
+                  { id: 'u-1', name: 'Alice' },
+                ],
+              },
+            ],
+          },
+        ],
+      });
+
+      const result = await callTool('get_tasks', { taskIds: ['task-2'] });
+      const data = parseToolResult<{
+        items: Array<{
+          assignedTo: Array<Record<string, unknown>>;
+          assignedGroups: Array<{ users: unknown[] }>;
+        }>;
+      }>(result);
+
+      // Alice stays: sending assignedTo back must keep her direct assignment
+      expect(data.items[0].assignedTo).toEqual([
+        { user: { id: 'u-1', name: 'Alice' } },
+        { user: { id: 'u-5', name: 'Erin' } },
+      ]);
+      expect(data.items[0].assignedGroups[0].users).toEqual([
+        { id: 'u-2', name: 'Bob' },
+        { id: 'u-1', name: 'Alice' },
+      ]);
+      const [query] = getQueryCall(mockGraphqlClient.query, 0);
+      expect(query).toContain('viaGroup');
+      expect(query).toContain('assignedGroups');
+    });
+
+    it('should ask again without the group fields on a server without group assignment', async () => {
+      mockGraphqlClient.query
+        .mockRejectedValueOnce(
+          new Error(
+            'GraphQL request failed: Cannot query field "viaGroup" on type "AssignedUser".',
+          ),
+        )
+        .mockResolvedValueOnce({
+          itemsByIDs: [
+            {
+              id: 'task-3',
+              name: 'Old server',
+              projectID: 'proj-1',
+              createdOn: '2026-01-01',
+              lastUpdatedOn: '2026-01-02',
+              assignedTo: [{ user: { id: 'u-1', name: 'Alice' } }],
+              releases: [],
+            },
+          ],
+        });
+
+      const result = await callTool('get_tasks', { taskIds: ['task-3'] });
+      const data = parseToolResult<{
+        items: Array<{ assignedTo: unknown[] }>;
+        releasesWarning?: string;
+      }>(result);
+
+      expect(data.items[0].assignedTo).toEqual([
+        { user: { id: 'u-1', name: 'Alice' } },
+      ]);
+      expect(data.releasesWarning).toBeUndefined();
+      const [retry] = getQueryCall(mockGraphqlClient.query, 1);
+      expect(retry).not.toContain('viaGroup');
+      expect(retry).not.toContain('assignedGroups');
+      expect(retry).toContain('releases');
+    });
+
     it('should return details for multiple IDs', async () => {
       mockGraphqlClient.query.mockResolvedValue({
         itemsByIDs: [
@@ -431,6 +562,160 @@ describe('TaskCrudTools', () => {
           createBacklogTasksInput: [{ name: 'New Task' }],
         });
         expect(createToken).toBe('test-token');
+      });
+
+      it('should assign groups after creating via a follow-up update', async () => {
+        mockGraphqlClient.query
+          .mockResolvedValueOnce({
+            project: { id: 'proj-1', name: 'Project', backlog: { id: 'bl-1' } },
+          })
+          .mockResolvedValueOnce({
+            createBacklogTasks: [
+              {
+                id: 'new-1',
+                projectID: 'bl-1',
+                name: 'Team Task',
+                status: 'notDone',
+              },
+            ],
+          })
+          .mockResolvedValueOnce({
+            projectAvailableUsersAndGroups: [
+              { __typename: 'UserGroup', id: 'g-1', name: 'Audio' },
+            ],
+          })
+          .mockResolvedValueOnce({
+            updateBacklogTask: {
+              id: 'new-1',
+              assignedTo: [
+                { user: { id: 'u-1', name: 'Alice' }, viaGroup: false },
+                { user: { id: 'u-2', name: 'Bob' }, viaGroup: true },
+              ],
+              assignedGroups: [{ id: 'g-1', name: 'Audio', users: [] }],
+            },
+          });
+
+        const result = await callTool('create_item', {
+          type: 'backlog_task',
+          projectId: 'proj-1',
+          name: 'Team Task',
+          assignedTo: [{ userID: 'u-1' }],
+          assignedGroups: ['audio'],
+        });
+
+        const data = parseToolResult<{
+          assignment?: { id: string; assignedTo: unknown[] };
+        }>(result);
+        expect(data.assignment).toBeDefined();
+        expect(data.assignment!.id).toBe('new-1');
+        expect(data.assignment!.assignedTo).toEqual([
+          { user: { id: 'u-1', name: 'Alice' } },
+        ]);
+
+        // The groups are looked up in the new item's project
+        expect(getQueryCall(mockGraphqlClient.query, 2)[1]).toEqual({
+          id: 'bl-1',
+        });
+        // The update mutation carries the assignment
+        const updateCall = getQueryCall(mockGraphqlClient.query, 3);
+        expect(updateCall[0]).toContain('UpdateBacklogTask');
+        expect(updateCall[1]).toMatchObject({
+          input: {
+            id: 'new-1',
+            assignedTo: [{ userID: 'u-1', percentageAllocation: 100 }],
+            assignedGroups: ['g-1'],
+          },
+        });
+      });
+
+      it('should return the created item with assignmentError when assigning fails', async () => {
+        mockGraphqlClient.query
+          .mockResolvedValueOnce({
+            project: { id: 'proj-1', name: 'Project', backlog: { id: 'bl-1' } },
+          })
+          .mockResolvedValueOnce({
+            createBacklogTasks: [
+              {
+                id: 'new-2',
+                projectID: 'bl-1',
+                name: 'Sprint work',
+                status: 'notDone',
+              },
+            ],
+          })
+          .mockRejectedValueOnce(
+            new Error('GraphQL request failed: User cannot be allocated'),
+          );
+
+        const result = await callTool('create_item', {
+          type: 'backlog_task',
+          projectId: 'proj-1',
+          name: 'Sprint work',
+          assignedTo: [{ userID: 'u-9' }],
+        });
+
+        expect(result.isError).toBeFalsy();
+        const data = parseToolResult<{
+          task: { id: string };
+          assignment?: unknown;
+          assignmentError?: string;
+        }>(result);
+        expect(data.task.id).toBe('new-2');
+        expect(data.assignment).toBeUndefined();
+        expect(data.assignmentError).toContain('User cannot be allocated');
+        expect(data.assignmentError).toContain('Do not create it again');
+        expect(data.assignmentError).toContain('new-2');
+      });
+
+      it('should report an unknown group as assignmentError, listing the groups', async () => {
+        mockGraphqlClient.query
+          .mockResolvedValueOnce({
+            project: { id: 'proj-1', name: 'Project', backlog: { id: 'bl-1' } },
+          })
+          .mockResolvedValueOnce({
+            createBacklogTasks: [
+              { id: 'new-3', projectID: 'bl-1', name: 'T', status: 'notDone' },
+            ],
+          })
+          .mockResolvedValueOnce({
+            projectAvailableUsersAndGroups: [
+              { __typename: 'UserGroup', id: 'g-1', name: 'Audio' },
+            ],
+          });
+
+        const result = await callTool('create_item', {
+          type: 'backlog_task',
+          projectId: 'proj-1',
+          name: 'T',
+          assignedGroups: ['Graphics'],
+        });
+
+        const data = parseToolResult<{ assignmentError?: string }>(result);
+        expect(data.assignmentError).toContain('unknown user group "Graphics"');
+        expect(data.assignmentError).toContain('Audio (g-1)');
+        // No update mutation was sent
+        expect(mockGraphqlClient.query).toHaveBeenCalledTimes(3);
+      });
+
+      it('should not fire a follow-up update when no assignees are given', async () => {
+        mockGraphqlClient.query
+          .mockResolvedValueOnce({
+            project: { id: 'proj-1', name: 'Project', backlog: { id: 'bl-1' } },
+          })
+          .mockResolvedValueOnce({
+            createBacklogTasks: [
+              { id: 'new-1', name: 'Solo Task', status: 'notDone' },
+            ],
+          });
+
+        await callTool('create_item', {
+          type: 'backlog_task',
+          projectId: 'proj-1',
+          name: 'Solo Task',
+        });
+
+        // Only the project lookup + create mutation — no third assignment call.
+        expect(mockGraphqlClient.query).toHaveBeenCalledTimes(2);
       });
 
       it('should pass priority as backlogPriority', async () => {
@@ -992,6 +1277,193 @@ describe('TaskCrudTools', () => {
           input: { id: 't-1', name: 'Renamed', backlogPriority: 'high' },
         });
         expect(lastCall[2]).toBe('test-token');
+      });
+
+      it('should resolve assignedGroups names and IDs in the item project', async () => {
+        mockGraphqlClient.query
+          .mockResolvedValueOnce({ item: { __typename: 'BacklogTask' } })
+          .mockResolvedValueOnce({ item: { id: 't-1', projectID: 'bl-1' } })
+          .mockResolvedValueOnce({
+            projectAvailableUsersAndGroups: [
+              { __typename: 'NormalUser', id: 'u-1', name: 'Alice' },
+              null,
+              { __typename: 'UserGroup', id: 'g-1', name: 'Audio' },
+              { __typename: 'UserGroup', id: 'g-2', name: 'QA' },
+            ],
+          })
+          .mockResolvedValueOnce({
+            updateBacklogTask: {
+              id: 't-1',
+              assignedTo: [{ user: { id: 'u-1', name: 'Alice' } }],
+              assignedGroups: [{ id: 'g-1', name: 'Audio', users: [] }],
+            },
+          });
+
+        await callTool('update_item', {
+          itemId: 't-1',
+          assignedTo: [{ userID: 'u-1' }],
+          assignedGroups: [' audio ', 'g-2', 'g-1'],
+        });
+
+        expect(getQueryCall(mockGraphqlClient.query, 2)[1]).toEqual({
+          id: 'bl-1',
+        });
+        const lastCall = getLastQueryCall(mockGraphqlClient.query);
+        expect(lastCall[0]).toContain('UpdateBacklogTask');
+        expect(lastCall[1]).toMatchObject({
+          input: {
+            id: 't-1',
+            assignedTo: [{ userID: 'u-1', percentageAllocation: 100 }],
+            assignedGroups: ['g-1', 'g-2'],
+          },
+        });
+      });
+
+      it('should clear groups with [] without looking them up', async () => {
+        mockGraphqlClient.query
+          .mockResolvedValueOnce({ item: { __typename: 'Bug' } })
+          .mockResolvedValueOnce({ item: { id: 'b-1', projectID: 'qa-1' } })
+          .mockResolvedValueOnce({
+            updateBug: { id: 'b-1', assignedTo: [], assignedGroups: [] },
+          });
+
+        await callTool('update_item', { itemId: 'b-1', assignedGroups: [] });
+
+        expect(mockGraphqlClient.query).toHaveBeenCalledTimes(3);
+        expect(getLastQueryCall(mockGraphqlClient.query)[1]).toMatchObject({
+          input: { id: 'b-1', assignedGroups: [] },
+        });
+      });
+
+      it('should reject an unknown or ambiguous group before updating', async () => {
+        const groups = {
+          projectAvailableUsersAndGroups: [
+            { __typename: 'UserGroup', id: 'g-1', name: 'Audio' },
+            { __typename: 'UserGroup', id: 'g-3', name: 'audio' },
+          ],
+        };
+        mockGraphqlClient.query
+          .mockResolvedValueOnce({ item: { __typename: 'BacklogTask' } })
+          .mockResolvedValueOnce({ item: { id: 't-1', projectID: 'bl-1' } })
+          .mockResolvedValueOnce(groups);
+
+        await expect(
+          callTool('update_item', {
+            itemId: 't-1',
+            assignedGroups: ['Graphics'],
+          }),
+        ).rejects.toThrow(
+          'unknown user group "Graphics" — see list_project_groups',
+        );
+
+        mockGraphqlClient.query
+          .mockResolvedValueOnce({ item: { __typename: 'BacklogTask' } })
+          .mockResolvedValueOnce({ item: { id: 't-1', projectID: 'bl-1' } })
+          .mockResolvedValueOnce(groups);
+        await expect(
+          callTool('update_item', {
+            itemId: 't-1',
+            assignedGroups: ['AUDIO'],
+          }),
+        ).rejects.toThrow('is ambiguous');
+        // Only lookups, never the update mutation
+        expect(mockGraphqlClient.query).toHaveBeenCalledTimes(6);
+      });
+
+      it('should update without the group fields on a server without group assignment', async () => {
+        mockGraphqlClient.query
+          .mockResolvedValueOnce({ item: { __typename: 'BacklogTask' } })
+          .mockRejectedValueOnce(
+            new Error(
+              'GraphQL request failed: Cannot query field "assignedGroups" on type "BacklogTask".',
+            ),
+          )
+          .mockResolvedValueOnce({
+            updateBacklogTask: { id: 't-1', name: 'Renamed' },
+          });
+
+        const result = await callTool('update_item', {
+          itemId: 't-1',
+          name: 'Renamed',
+        });
+
+        expect(result.isError).toBeFalsy();
+        const [retry, variables] = getLastQueryCall(mockGraphqlClient.query);
+        expect(retry).not.toContain('assignedGroups');
+        expect(retry).not.toContain('viaGroup');
+        expect(retry).toContain('assignedTo');
+        expect(variables).toEqual({ input: { id: 't-1', name: 'Renamed' } });
+      });
+
+      it('should explain when the server cannot assign groups', async () => {
+        mockGraphqlClient.query
+          .mockResolvedValueOnce({ item: { __typename: 'BacklogTask' } })
+          .mockResolvedValueOnce({ item: { id: 't-1', projectID: 'bl-1' } })
+          .mockResolvedValueOnce({
+            projectAvailableUsersAndGroups: [
+              { __typename: 'UserGroup', id: 'g-1', name: 'Audio' },
+            ],
+          })
+          .mockRejectedValueOnce(
+            new Error(
+              'GraphQL request failed: Cannot query field "viaGroup" on type "AssignedUser".',
+            ),
+          )
+          .mockRejectedValueOnce(
+            new Error(
+              'GraphQL request failed: Variable "$input" got invalid value { id: "t-1", assignedGroups: ["g-1"] }; Field "assignedGroups" is not defined by type "UpdateBacklogTaskInput".',
+            ),
+          );
+
+        await expect(
+          callTool('update_item', {
+            itemId: 't-1',
+            assignedGroups: ['Audio'],
+          }),
+        ).rejects.toThrow(
+          /does not support assigning user groups.*assignedTo instead/,
+        );
+      });
+
+      it('should leave users only there through a group out of the update result', async () => {
+        mockGraphqlClient.query
+          .mockResolvedValueOnce({ item: { __typename: 'BacklogTask' } })
+          .mockResolvedValueOnce({ item: { id: 't-1', projectID: 'bl-1' } })
+          .mockResolvedValueOnce({
+            projectAvailableUsersAndGroups: [
+              { __typename: 'UserGroup', id: 'g-1', name: 'Audio' },
+            ],
+          })
+          .mockResolvedValueOnce({
+            updateBacklogTask: {
+              id: 't-1',
+              assignedTo: [
+                { user: { id: 'u-1', name: 'Alice' }, viaGroup: false },
+                { user: { id: 'u-2', name: 'Bob' }, viaGroup: true },
+              ],
+              assignedGroups: [
+                {
+                  id: 'g-1',
+                  name: 'Audio',
+                  users: [{ id: 'u-2', name: 'Bob' }],
+                },
+              ],
+            },
+          });
+
+        const result = await callTool('update_item', {
+          itemId: 't-1',
+          assignedGroups: ['g-1'],
+        });
+
+        const text = result.content[0].text!;
+        const payload = JSON.parse(text.substring(text.indexOf('{'))) as {
+          assignedTo: Array<{ user: { id: string } }>;
+          assignedGroups: Array<{ users: unknown[] }>;
+        };
+        // Bob (group member) is dropped from assignedTo; Alice (explicit) stays.
+        expect(payload.assignedTo.map((a) => a.user.id)).toEqual(['u-1']);
+        expect(payload.assignedGroups[0].users).toHaveLength(1);
       });
 
       it('should use bugPriority for Bug type', async () => {

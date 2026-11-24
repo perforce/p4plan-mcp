@@ -76,6 +76,15 @@ export const GET_TASKS_QUERY = /* GraphQL */ `
             id
             name
           }
+          viaGroup
+        }
+        assignedGroups {
+          id
+          name
+          users {
+            id
+            name
+          }
         }
         releases {
           id
@@ -224,8 +233,22 @@ export const SEARCH_TASKS_QUERY = /* GraphQL */ `
 // Note: Update mutations are built dynamically by buildUpdateMutation helper
 // based on task type (BacklogTask, Bug, ScheduledTask)
 
-const assignedToFields = `assignedTo {
+/**
+ * Assignees of a task: users (viaGroup marks the ones only there through an
+ * assigned group) and the assigned groups with their members. Servers before
+ * group assignment reject the group fields.
+ */
+export const ASSIGNMENT_RETURN_FIELDS = `assignedTo {
           user {
+            id
+            name
+          }
+          viaGroup
+        }
+        assignedGroups {
+          id
+          name
+          users {
             id
             name
           }
@@ -243,7 +266,7 @@ export const UPDATE_ITEM_RETURN_FIELDS: Record<string, string> = {
         workRemaining
         detailedDescription
         stepsToReproduce
-        ${assignedToFields}
+        ${ASSIGNMENT_RETURN_FIELDS}
         workflowStatus {
           id
           name
@@ -259,7 +282,7 @@ export const UPDATE_ITEM_RETURN_FIELDS: Record<string, string> = {
         percentCompleted
         isUserStory
         userStory
-        ${assignedToFields}
+        ${ASSIGNMENT_RETURN_FIELDS}
         workflowStatus {
           id
           name
@@ -276,7 +299,7 @@ export const UPDATE_ITEM_RETURN_FIELDS: Record<string, string> = {
         workRemaining
         isUserStory
         userStory
-        ${assignedToFields}
+        ${ASSIGNMENT_RETURN_FIELDS}
         workflowStatus {
           id
           name

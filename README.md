@@ -397,7 +397,7 @@ Tool arguments are parsed leniently, so less capable models succeed more often. 
   <summary><strong><code>create_item</code></strong> - Create any item type</summary>
 
 - **Types**: `backlog_task`, `bug`, `scheduled_task`, `sprint`, `release`, `sprint_task`
-- **Parameters**: `type`, `name`, `projectId`, `parentItemId`, `previousItemId`, and type-specific fields
+- **Parameters**: `type`, `name`, `projectId`, `parentItemId`, `previousItemId`, and type-specific fields. `assignedTo` (users) and `assignedGroups` (group names or IDs) may be combined to assign the new item on creation. If that assignment fails, the result has the created item and an `assignmentError`.
 - **Use cases**: Task creation, sprint creation, bug filing
 
 </details>
@@ -406,7 +406,8 @@ Tool arguments are parsed leniently, so less capable models succeed more often. 
   <summary><strong><code>update_item</code></strong> - Update any item (auto-detects type)</summary>
 
 - **Types**: BacklogTask, Bug, ScheduledTask, Sprint, Release
-- **Parameters**: `itemId`, plus any updatable fields (name, status, assignedTo, points, etc.)
+- **Parameters**: `itemId`, plus any updatable fields (name, status, `assignedTo`, `assignedGroups`, points, etc.)
+- **Assignees**: `assignedTo` assigns individual users (each with an optional `percentageAllocation`); `assignedGroups` assigns whole user groups by name or ID (the server materializes and keeps their members in sync). The two may be combined freely. `get_tasks` lists users who are on an item only through a group under `assignedGroups`, not `assignedTo`. Group assignment needs a P4 Plan server that supports it.
 - **Use cases**: Status updates, assignments, estimation, sprint configuration
 
 </details>
@@ -607,6 +608,18 @@ Tool arguments are parsed leniently, so less capable models succeed more often. 
 
 - **Parameters**: `projectId`
 - **Use cases**: Find user IDs for assignments, sprint member management
+
+</details>
+
+### Groups
+
+<details>
+  <summary><strong><code>list_project_groups</code></strong> - List user groups in a project</summary>
+
+- **Parameters**: `projectId`
+- Returns each group's `id`, `name`, `scope` (project-specific or global), `memberCount`, and members. Use a group name or `id` in the `assignedGroups` argument of `create_item`/`update_item` to assign the whole group to a task — the server materializes the current members into the assignee list and keeps them in sync as membership changes.
+- **Note**: user groups cannot be @mentioned in comments (P4 Plan has no group-mention concept); mention individual members instead.
+- **Use cases**: Find groups for team assignment, team roster inspection
 
 </details>
 

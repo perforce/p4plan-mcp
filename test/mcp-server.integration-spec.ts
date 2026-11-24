@@ -172,6 +172,7 @@ describe('MCP Server integration (real tools, mocked network)', () => {
           'list_projects', // projects
           'get_project',
           'get_current_user', // users
+          'list_project_groups', // groups
           'get_my_tasks', // task items
           'create_item', // task crud
           'search_tasks',
@@ -486,6 +487,44 @@ describe('MCP Server integration (real tools, mocked network)', () => {
         '"NoRelease" must be the only entry in releaseIDs',
       );
       expect(mockQuery).toHaveBeenCalledTimes(1);
+    });
+
+    it('assigns groups given by name as one comma-separated string', async () => {
+      mockQuery
+        .mockResolvedValueOnce({ item: { __typename: 'BacklogTask' } })
+        .mockResolvedValueOnce({ item: { id: '54230', projectID: '1100' } })
+        .mockResolvedValueOnce({
+          projectAvailableUsersAndGroups: [
+            { __typename: 'NormalUser', id: '13', name: 'UserA' },
+            null,
+            { __typename: 'UserGroup', id: '501', name: 'Audio team' },
+            { __typename: 'UserGroup', id: '502', name: 'QA' },
+          ],
+        })
+        .mockResolvedValueOnce({
+          updateBacklogTask: {
+            id: '54230',
+            assignedTo: [],
+            assignedGroups: [],
+          },
+        });
+
+      const result = asResult(
+        await client.callTool({
+          name: 'update_item',
+          arguments: { itemId: '54230', assignedGroups: 'audio team, 502' },
+        }),
+      );
+
+      expect(result.isError).toBeFalsy();
+      const [, variables] = mockQuery.mock.calls[3] as [
+        string,
+        { input: Record<string, unknown> },
+      ];
+      expect(variables.input).toEqual({
+        id: '54230',
+        assignedGroups: ['501', '502'],
+      });
     });
 
     it('rejects drop-list options sent as one comma-separated string', async () => {

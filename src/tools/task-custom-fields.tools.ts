@@ -29,7 +29,6 @@ import {
   CREATE_CUSTOM_COLUMN_MUTATIONS,
   UPDATE_CUSTOM_COLUMN_MUTATION,
   GET_COLUMN_NAMES_QUERY,
-  GET_ASSIGNABLE_USERS_AND_GROUPS_QUERY,
   LIST_PROJECTS_QUERY,
 } from '../graphql';
 
@@ -1348,29 +1347,6 @@ export class TaskCustomFieldsTools extends TaskToolsBase {
       }
       return dropListItem;
     });
-  }
-
-  private async getAssignableUsersAndGroups(
-    projectId: string,
-    authToken: string,
-  ): Promise<{ users: NamedId[]; groups: NamedId[] }> {
-    const { projectAvailableUsersAndGroups } = await this.graphqlClient.query<{
-      projectAvailableUsersAndGroups: Array<
-        (NamedId & { __typename: string }) | null
-      >;
-    }>(GET_ASSIGNABLE_USERS_AND_GROUPS_QUERY, { id: projectId }, authToken);
-    const candidates = projectAvailableUsersAndGroups.filter(
-      (candidate): candidate is NamedId & { __typename: string } =>
-        candidate !== null,
-    );
-    return {
-      users: candidates.filter(
-        (candidate) => candidate.__typename !== 'UserGroup',
-      ),
-      groups: candidates.filter(
-        (candidate) => candidate.__typename === 'UserGroup',
-      ),
-    };
   }
 
   private async getCustomFields(
