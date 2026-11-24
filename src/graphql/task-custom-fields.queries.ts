@@ -8,6 +8,7 @@
 export const GET_WORKFLOWS_QUERY = /* GraphQL */ `
   query GetWorkflows($id: ID!) {
     workflows(id: $id) {
+      __typename
       id
       projectID
       name
@@ -29,9 +30,6 @@ export const GET_WORKFLOWS_QUERY = /* GraphQL */ `
             }
           }
         }
-      }
-      ... on PipelineWorkflow {
-        __typename
       }
     }
   }
@@ -354,3 +352,173 @@ export const SET_CUSTOM_FIELD_MUTATIONS: Record<string, string> = {
     }
   `,
 };
+
+export const GET_COLUMN_NAMES_QUERY = /* GraphQL */ `
+  query GetColumnNames($id: ID!) {
+    columns(id: $id) {
+      id
+      name
+      __typename
+    }
+  }
+`;
+
+export const GET_ASSIGNABLE_USERS_AND_GROUPS_QUERY = /* GraphQL */ `
+  query GetAssignableUsersAndGroups($id: ID!) {
+    projectAvailableUsersAndGroups(projectID: $id) {
+      __typename
+      ... on NormalUser {
+        id
+        name
+      }
+      ... on QaUser {
+        id
+        name
+      }
+      ... on PlaceholderUser {
+        id
+        name
+      }
+      ... on UserGroup {
+        id
+        name
+      }
+    }
+  }
+`;
+
+// The groups assignable in a project: project-specific and available global
+// groups. project.userGroups would leave out the project-specific ones.
+export const LIST_PROJECT_GROUPS_QUERY = /* GraphQL */ `
+  query ListProjectGroups($id: ID!) {
+    projectAvailableUsersAndGroups(projectID: $id) {
+      __typename
+      ... on UserGroup {
+        id
+        name
+        sortName
+        project {
+          id
+          name
+        }
+        users {
+          id
+          name
+        }
+      }
+    }
+  }
+`;
+
+const CREATED_COLUMN_FIELDS = /* GraphQL */ `
+  id
+  projectID
+  name
+  readOnly
+  activated
+  __typename
+`;
+
+const CREATED_UNIT_FIELDS = /* GraphQL */ `
+  unitName
+`;
+
+const CREATED_DROP_LIST_FIELDS = /* GraphQL */ `
+  items {
+    id
+    name
+    icon
+  }
+`;
+
+function buildCreateCustomColumnMutation(
+  columnTypeName: string,
+  inputType: string,
+  extraFields = '',
+): string {
+  const mutationName = `create${columnTypeName}CustomColumn`;
+  return /* GraphQL */ `
+    mutation Create${columnTypeName}CustomColumn(
+      $projectID: ID!
+      $input: ${inputType}!
+    ) {
+      ${mutationName}(
+        projectID: $projectID
+        ${mutationName}Input: $input
+      ) {
+        ${CREATED_COLUMN_FIELDS}
+        ${extraFields}
+      }
+    }
+  `;
+}
+
+export const CREATE_CUSTOM_COLUMN_MUTATIONS: Record<string, string> = {
+  text: buildCreateCustomColumnMutation('Text', 'CreateCustomColumnInput'),
+  hyperlink: buildCreateCustomColumnMutation(
+    'Hyperlink',
+    'CreateCustomColumnInput',
+  ),
+  multilineText: buildCreateCustomColumnMutation(
+    'MultilineText',
+    'CreateCustomColumnInput',
+  ),
+  user: buildCreateCustomColumnMutation('User', 'CreateCustomColumnInput'),
+  number: buildCreateCustomColumnMutation(
+    'Number',
+    'CreateNumberCustomColumnInput',
+    CREATED_UNIT_FIELDS,
+  ),
+  decimalNumber: buildCreateCustomColumnMutation(
+    'DecimalNumber',
+    'CreateNumberCustomColumnInput',
+    CREATED_UNIT_FIELDS,
+  ),
+  date: buildCreateCustomColumnMutation('Date', 'CreateDateCustomColumnInput'),
+  dateTime: buildCreateCustomColumnMutation(
+    'DateTime',
+    'CreateDateCustomColumnInput',
+  ),
+  timeSpent: buildCreateCustomColumnMutation(
+    'TimeSpent',
+    'CreateTimeSpentCustomColumnInput',
+  ),
+  singleSelectionDropList: buildCreateCustomColumnMutation(
+    'SingleSelectionDropList',
+    'CreateDropListCustomColumnInput',
+    CREATED_DROP_LIST_FIELDS,
+  ),
+  multipleSelectionDropList: buildCreateCustomColumnMutation(
+    'MultipleSelectionDropList',
+    'CreateDropListCustomColumnInput',
+    CREATED_DROP_LIST_FIELDS,
+  ),
+};
+
+export const UPDATE_CUSTOM_COLUMN_MUTATION = /* GraphQL */ `
+  mutation UpdateCustomColumn(
+    $projectID: ID!
+    $columnID: ID!
+    $input: UpdateCustomColumnInput!
+  ) {
+    updateCustomColumn(
+      projectID: $projectID
+      columnID: $columnID
+      updateCustomColumnInput: $input
+    ) {
+      ${CREATED_COLUMN_FIELDS}
+      ... on NumberCustomColumn {
+        ${CREATED_UNIT_FIELDS}
+      }
+      ... on DecimalNumberCustomColumn {
+        ${CREATED_UNIT_FIELDS}
+      }
+      ... on SingleSelectionDropListCustomColumn {
+        ${CREATED_DROP_LIST_FIELDS}
+      }
+      ... on MultipleSelectionDropListCustomColumn {
+        ${CREATED_DROP_LIST_FIELDS}
+      }
+    }
+  }
+`;

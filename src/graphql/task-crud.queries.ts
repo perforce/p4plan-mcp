@@ -32,6 +32,7 @@ export const GET_TASKS_QUERY = /* GraphQL */ `
   query GetTasks($ids: [ID!]!) {
     itemsByIDs(ids: $ids) {
       id
+      localID
       name
       projectID
       createdOn
@@ -75,6 +76,7 @@ export const GET_TASKS_QUERY = /* GraphQL */ `
             id
             name
           }
+          viaGroup
         }
         assignedGroups {
           id
@@ -83,6 +85,11 @@ export const GET_TASKS_QUERY = /* GraphQL */ `
             id
             name
           }
+        }
+        releases {
+          id
+          name
+          date
         }
       }
       ... on BacklogTask {
@@ -93,6 +100,13 @@ export const GET_TASKS_QUERY = /* GraphQL */ `
         workRemaining
         isUserStory
         userStory
+        createdFromWorkflow
+        canBeBrokenDown
+        canHaveWorkflowType
+        linkedToPipelineTask {
+          id
+          name
+        }
       }
       ... on Bug {
         severity
@@ -108,6 +122,13 @@ export const GET_TASKS_QUERY = /* GraphQL */ `
         percentCompleted
         isUserStory
         userStory
+        createdFromWorkflow
+        canBeBrokenDown
+        canHaveWorkflowType
+        linkedToPipelineTask {
+          id
+          name
+        }
       }
       ... on Sprint {
         start
@@ -120,10 +141,27 @@ export const GET_TASKS_QUERY = /* GraphQL */ `
           }
           percentageAllocation
         }
+        releases {
+          id
+          name
+          date
+        }
+      }
+      ... on Release {
+        date
       }
     }
   }
 `;
+
+/**
+ * GET_TASKS_QUERY without the release tags of tasks and sprints, for when
+ * reading one item's tags fails the whole query.
+ */
+export const GET_TASKS_WITHOUT_RELEASES_QUERY = GET_TASKS_QUERY.replace(
+  /\n\s*releases \{\s*id\s*name\s*date\s*\}/g,
+  '',
+);
 
 export const CREATE_BACKLOG_TASKS_MUTATION = /* GraphQL */ `
   mutation CreateBacklogTasks(
@@ -137,6 +175,8 @@ export const CREATE_BACKLOG_TASKS_MUTATION = /* GraphQL */ `
       previousItemID: $previousItemID
     ) {
       id
+      projectID
+      localID
       name
       status
       backlogPriority
@@ -156,6 +196,8 @@ export const CREATE_SPRINT_TASKS_MUTATION = /* GraphQL */ `
       previousItemID: $previousItemID
     ) {
       id
+      projectID
+      localID
       name
       status
       backlogPriority
@@ -168,6 +210,7 @@ export const SEARCH_TASKS_QUERY = /* GraphQL */ `
     items(id: $id, findQuery: $findQuery, limit: $limit) {
       __typename
       id
+      localID
       name
       subprojectPath
       projectID
@@ -189,3 +232,82 @@ export const SEARCH_TASKS_QUERY = /* GraphQL */ `
 
 // Note: Update mutations are built dynamically by buildUpdateMutation helper
 // based on task type (BacklogTask, Bug, ScheduledTask)
+
+/**
+ * Assignees of a task: users (viaGroup marks the ones only there through an
+ * assigned group) and the assigned groups with their members. Servers before
+ * group assignment reject the group fields.
+ */
+export const ASSIGNMENT_RETURN_FIELDS = `assignedTo {
+          user {
+            id
+            name
+          }
+          viaGroup
+        }
+        assignedGroups {
+          id
+          name
+          users {
+            id
+            name
+          }
+        }`;
+
+export const UPDATE_ITEM_RETURN_FIELDS: Record<string, string> = {
+  Bug: `id
+        projectID
+        localID
+        name
+        status
+        bugPriority
+        sprintPriority
+        severity
+        workRemaining
+        detailedDescription
+        stepsToReproduce
+        ${ASSIGNMENT_RETURN_FIELDS}
+        workflowStatus {
+          id
+          name
+        }`,
+  ScheduledTask: `id
+        projectID
+        localID
+        name
+        status
+        backlogPriority
+        points
+        estimatedDays
+        percentCompleted
+        isUserStory
+        userStory
+        ${ASSIGNMENT_RETURN_FIELDS}
+        workflowStatus {
+          id
+          name
+        }`,
+  BacklogTask: `id
+        projectID
+        localID
+        name
+        status
+        backlogPriority
+        sprintPriority
+        points
+        estimatedDays
+        workRemaining
+        isUserStory
+        userStory
+        ${ASSIGNMENT_RETURN_FIELDS}
+        workflowStatus {
+          id
+          name
+        }`,
+};
+
+export const UPDATE_STATUS_RETURN_FIELDS = `id
+        projectID
+        localID
+        name
+        status`;

@@ -4,7 +4,11 @@
 import { Injectable } from '@nestjs/common';
 import { GraphQLClientService } from '../graphql-client/graphql-client.service';
 import { McpToolResult } from './tools.service';
-import { TaskToolsBase, ToolRegistration } from './task-helpers';
+import {
+  TaskToolsBase,
+  ToolRegistration,
+  READ_ONLY_ANNOTATIONS,
+} from './task-helpers';
 import { GET_TODO_LIST_QUERY } from '../graphql';
 
 /**
@@ -51,6 +55,7 @@ export class TaskItemsTools extends TaskToolsBase {
             },
           },
         },
+        annotations: READ_ONLY_ANNOTATIONS,
       },
       handler: (args, authToken) => this.getMyTasks(args, authToken),
     });
@@ -74,6 +79,7 @@ export class TaskItemsTools extends TaskToolsBase {
     const result = await this.graphqlClient.query<{
       todoList: Array<{
         id: string;
+        localID: string;
         name: string;
         projectID: string;
         status?: string;
@@ -95,6 +101,7 @@ export class TaskItemsTools extends TaskToolsBase {
 
     const tasks = result.todoList.map((item) => ({
       id: item.id,
+      localID: item.localID,
       name: item.name,
       projectID: item.projectID,
       status: item.status,

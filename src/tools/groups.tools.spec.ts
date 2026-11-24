@@ -45,6 +45,11 @@ describe('GroupsTools', () => {
       expect(names).toHaveLength(1);
     });
 
+    it('should be read-only, so read-only mode keeps it', () => {
+      const listProjectGroups = tools.getTools().get('list_project_groups')!;
+      expect(listProjectGroups.definition.annotations.readOnlyHint).toBe(true);
+    });
+
     it('should require projectId', () => {
       const listProjectGroups = tools.getTools().get('list_project_groups')!;
       expect(listProjectGroups.definition.inputSchema.required).toEqual([
@@ -112,6 +117,34 @@ describe('GroupsTools', () => {
       const [, variables, token] = getQueryCall(mockGraphqlClient.query, 0);
       expect(variables).toEqual({ id: 'p-1' });
       expect(token).toBe('test-token');
+    });
+
+    it('should skip null entries and null members', async () => {
+      mockGraphqlClient.query.mockResolvedValue({
+        projectAvailableUsersAndGroups: [
+          null,
+          {
+            __typename: 'UserGroup',
+            id: 'g-4',
+            name: 'Partly hidden',
+            sortName: 'Partly hidden',
+            project: null,
+            users: [{ id: 'u-1', name: 'Alice' }, null],
+          },
+        ],
+      });
+
+      const result = await callTool('list_project_groups', {
+        projectId: 'p-1',
+      });
+      const data =
+        parseToolResult<
+          { id: string; memberCount: number; members: unknown[] }[]
+        >(result);
+
+      expect(data).toHaveLength(1);
+      expect(data[0].memberCount).toBe(1);
+      expect(data[0].members).toEqual([{ id: 'u-1', name: 'Alice' }]);
     });
 
     it('should handle a group with no members', async () => {

@@ -31,6 +31,7 @@ export interface MockGraphQLClient {
   login: jest.Mock;
   getCurrentUser: jest.Mock;
   downloadAttachment: jest.Mock;
+  uploadAttachment?: jest.Mock;
 }
 
 /**
@@ -51,7 +52,7 @@ export type QueryCall = [
 export function parseToolResult<T = Record<string, unknown>>(
   result: McpToolResult,
 ): T {
-  return JSON.parse(result.content[0].text!) as unknown as T;
+  return JSON.parse(result.content[0].text!) as T;
 }
 
 /**

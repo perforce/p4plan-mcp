@@ -4,7 +4,11 @@
 import { Injectable } from '@nestjs/common';
 import { GraphQLClientService } from '../graphql-client/graphql-client.service';
 import { McpToolResult } from './tools.service';
-import { ToolRegistration, validateRequired } from './task-helpers';
+import {
+  READ_ONLY_ANNOTATIONS,
+  ToolRegistration,
+  validateRequired,
+} from './task-helpers';
 import { LIST_PROJECT_GROUPS_QUERY } from '../graphql';
 
 /**
@@ -28,7 +32,7 @@ export class GroupsTools {
       definition: {
         name: 'list_project_groups',
         description:
-          'List the user groups available in a project (parallel to list_project_users). Returns each group id, name, scope (project-specific or global), memberCount, and the member user IDs/names. Use a group id in the assignedGroups argument of create_item/update_item to assign the whole group to a task — the server materializes the current members into the assignee list and keeps them in sync as membership changes. Note: user groups cannot be @mentioned in comments (P4 Plan has no group-mention concept); mention individual members instead.',
+          'List the user groups available in a project (parallel to list_project_users). Returns each group id, name, scope (project-specific or global), memberCount, and the member user IDs/names. Use a group name or id in the assignedGroups argument of create_item/update_item to assign the whole group to a task — the server materializes the current members into the assignee list and keeps them in sync as membership changes. Note: user groups cannot be @mentioned in comments (P4 Plan has no group-mention concept); mention individual members instead.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -39,6 +43,7 @@ export class GroupsTools {
           },
           required: ['projectId'],
         },
+        annotations: READ_ONLY_ANNOTATIONS,
       },
       handler: (args, authToken) => this.listProjectGroups(args, authToken),
     });
@@ -53,25 +58,31 @@ export class GroupsTools {
     validateRequired(args, ['projectId'], 'list_project_groups');
     const projectId = args.projectId as string;
 
+    type GroupEntry = {
+      __typename: 'UserGroup';
+      id: string;
+      name: string;
+      sortName: string;
+      project?: { id: string; name: string } | null;
+      users?: Array<{ id: string; name: string } | null> | null;
+    };
     const result = await this.graphqlClient.query<{
-      projectAvailableUsersAndGroups: Array<{
-        __typename: string;
-        id?: string;
-        name?: string;
-        sortName?: string;
-        project?: { id: string; name: string } | null;
-        users?: Array<{ id: string; name: string }>;
-      }>;
+      // Entries and group members can be null
+      projectAvailableUsersAndGroups: Array<
+        GroupEntry | { __typename: string } | null
+      >;
     }>(LIST_PROJECT_GROUPS_QUERY, { id: projectId }, authToken);
 
     const groups = result.projectAvailableUsersAndGroups
-      .filter((entry) => entry.__typename === 'UserGroup')
+      .filter((entry): entry is GroupEntry => entry?.__typename === 'UserGroup')
       .map((group) => {
-        const members = group.users ?? [];
+        const members = (group.users ?? []).filter(
+          (member): member is { id: string; name: string } => member !== null,
+        );
         return {
-          id: group.id!,
-          name: group.name!,
-          sortName: group.sortName!,
+          id: group.id,
+          name: group.name,
+          sortName: group.sortName,
           // A group with a non-null project is project-specific; otherwise it is a global group.
           scope: group.project ? 'project' : 'global',
           memberCount: members.length,

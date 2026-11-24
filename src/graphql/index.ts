@@ -18,9 +18,6 @@ export * from './project.queries';
 // Users
 export * from './user.queries';
 
-// User Groups
-export * from './group.queries';
-
 // Task CRUD Operations
 export * from './task-crud.queries';
 
