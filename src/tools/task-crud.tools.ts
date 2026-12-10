@@ -8,6 +8,7 @@ import { McpToolResult } from './tools.service';
 import {
   TaskToolsBase,
   ToolRegistration,
+  resolveNamedId,
   validateRequired,
   READ_ONLY_ANNOTATIONS,
   writeAnnotations,
@@ -25,8 +26,11 @@ import {
   UPDATE_SPRINT_MUTATION,
   UPDATE_RELEASE_MUTATION,
   GET_TASKS_QUERY,
+  GET_TASKS_WITHOUT_RELEASES_QUERY,
+  GET_ITEM_PROJECT_QUERY,
   UPDATE_ITEM_RETURN_FIELDS,
   UPDATE_STATUS_RETURN_FIELDS,
+  ASSIGNMENT_RETURN_FIELDS,
 } from '../graphql';
 
 /**
@@ -40,6 +44,104 @@ import {
  * - complete_task: Mark task completed
  * - start_task: Mark task in progress
  */
+interface TaskRelease {
+  id: string;
+  name: string;
+  date?: string;
+}
+
+// The "No release" tag isn't a real release, so the date the API returns for it means nothing
+function withoutNoReleaseDate(release: TaskRelease): TaskRelease {
+  if (release.id !== 'NoRelease') return release;
+  return { id: release.id, name: release.name };
+}
+
+/**
+ * The API reads releaseIDs as: "NoRelease" anywhere = no release (every other
+ * ID is ignored), "-1" entries are skipped, and [] = inherit from the parent.
+ * A mix of a special value and release IDs would be silently cut down, so it
+ * is rejected. Spellings like "No Release" are read as "NoRelease".
+ */
+function normalizeReleaseIds(value: unknown, toolName: string): string[] {
+  if (!Array.isArray(value)) {
+    throw new Error(`${toolName}: 'releaseIDs' must be an array of IDs`);
+  }
+  const ids = value.map((id) => {
+    const text = String(id).trim();
+    return text.replace(/[\s_-]/g, '').toLowerCase() === 'norelease'
+      ? 'NoRelease'
+      : text;
+  });
+  const special = ids.find((id) => id === 'NoRelease' || id === '-1');
+  if (special !== undefined && ids.length > 1) {
+    throw new Error(
+      `${toolName}: "${special}" must be the only entry in releaseIDs — the API ignores it or the other IDs when they are mixed. Pass ["NoRelease"] for no release, ["-1"] (or []) to inherit from the parent, or only release IDs to tag the item to them`,
+    );
+  }
+  return ids;
+}
+
+interface Assignee {
+  user: { id: string; name: string };
+  viaGroup?: boolean;
+}
+
+/**
+ * Users on an item only through one of its assigned groups are listed under
+ * assignedGroups[].users, so assignedTo keeps only the users assigned
+ * directly — also the ones who are in an assigned group as well. An agent that
+ * sends assignedTo back then keeps exactly the direct assignments.
+ */
+function withDirectAssigneesOnly<
+  T extends {
+    assignedTo?: Assignee[] | null;
+    assignedGroups?: Array<{
+      users?: Array<{ id: string; name: string } | null> | null;
+    }> | null;
+  },
+>(item: T): T {
+  if (!item) return item;
+  const cleaned: T = { ...item };
+  if (Array.isArray(item.assignedTo)) {
+    cleaned.assignedTo = item.assignedTo
+      .filter((entry) => !entry.viaGroup)
+      .map((entry) => ({ user: entry.user }));
+  }
+  // A group's member list can hold nulls
+  if (Array.isArray(item.assignedGroups)) {
+    cleaned.assignedGroups = item.assignedGroups.map((group) => ({
+      ...group,
+      users: (group.users ?? []).filter((member) => member !== null),
+    }));
+  }
+  return cleaned;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * A query or mutation without the user-group assignment fields
+ * (assignedGroups, AssignedUser.viaGroup), for P4 Plan servers that predate
+ * group assignment and reject them.
+ */
+function withoutGroupFields(query: string): string {
+  return query
+    .replace(
+      /\n\s*assignedGroups \{\s*id\s*name\s*users \{\s*id\s*name\s*\}\s*\}/g,
+      '',
+    )
+    .replace(/\n\s*viaGroup\b/g, '');
+}
+
+// Servers before group assignment have no assignedGroups or AssignedUser.viaGroup
+function isGroupFieldUnsupported(error: unknown): boolean {
+  return /Cannot query field "(assignedGroups|viaGroup)"/.test(
+    errorMessage(error),
+  );
+}
+
 @Injectable()
 export class TaskCrudTools extends TaskToolsBase {
   private readonly searchLimit: number;
@@ -59,7 +161,7 @@ export class TaskCrudTools extends TaskToolsBase {
       definition: {
         name: 'get_tasks',
         description:
-          'Get full details of one or more items by ID (max 20). Works for BacklogTask, ScheduledTask, Bug, Sprint, and Release. Returns status, assignments, workflow state, and all type-specific fields. Each item also returns localID — the number shown in the P4 Plan UI\'s "ID" column — alongside the database id. If the user quotes a UI number rather than a database id, resolve it with search_tasks using ID=<number> instead of guessing.',
+          'Get full details of one or more items by ID (max 20). Works for BacklogTask, ScheduledTask, Bug, Sprint, and Release. Returns status, assignments, workflow state, and all type-specific fields. Assignments: assignedTo = users assigned directly; assignedGroups = assigned user groups with their members (users who are on the item only through a group are listed there, not in assignedTo). A Release returns its date. Tasks and sprints return releases: the releases the item is effectively tagged with — its own tags, or tags inherited from its parent or, for a committed item, from its backlog item (which of these is not shown), leaving out releases you cannot access. [{"id":"NoRelease","name":"No Release"}] = set to no release; [] = nothing tagged or inherited, or only releases you cannot access. Do not send releases back as update_item releaseIDs to keep the tags: that turns inherited tags into the item own tags and drops the ones left out. Each item also returns localID — the number shown in the P4 Plan UI\'s "ID" column — alongside the database id. If the user quotes a UI number rather than a database id, resolve it with search_tasks using ID=<number> instead of guessing.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -183,6 +285,31 @@ export class TaskCrudTools extends TaskToolsBase {
               type: 'string',
               description:
                 'ID of the parent item — the new item will be created as a child of this item. Convenience shortcut: sets previousItemId to this value and indentation to child level. Not supported for bug type. (backlog_task, scheduled_task, sprint_task, sprint, release)',
+            },
+            assignedTo: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  userID: {
+                    type: 'string',
+                    description: 'The user ID to assign',
+                  },
+                  percentageAllocation: {
+                    type: 'number',
+                    description: 'Allocation percentage 0–32000 (default: 100)',
+                  },
+                },
+                required: ['userID'],
+              },
+              description:
+                'Users to assign to the new item, optionally combined with assignedGroups. Applied right after creation: if that fails, the result has the created item and assignmentError — fix it with update_item, do not create the item again. (backlog_task, bug, scheduled_task, sprint_task)',
+            },
+            assignedGroups: {
+              type: 'array',
+              items: { type: 'string' },
+              description:
+                "User groups to assign to the new item, by group name or ID (see list_project_groups), optionally combined with assignedTo users. The group's members are handled automatically (reported under assignedGroups, not assignedTo). Groups do not take a per-group percentage. Applied right after creation: if that fails, the result has the created item and assignmentError — fix it with update_item, do not create the item again. (backlog_task, bug, scheduled_task, sprint_task)",
             },
           },
           required: ['type', 'name'],
@@ -313,6 +440,12 @@ export class TaskCrudTools extends TaskToolsBase {
               description:
                 'Assign users to this item. Replaces all current assignees — include existing users to keep them. For sprint tasks, users must be sprint members first (use allocations on the Sprint). (BacklogTask, Bug, ScheduledTask)',
             },
+            assignedGroups: {
+              type: 'array',
+              items: { type: 'string' },
+              description:
+                "Assign user groups to this item, by group name or ID (see list_project_groups). Groups may be combined freely with assignedTo users. The group's members are handled automatically and kept in sync as membership changes — you do not add them to assignedTo yourself; get_tasks lists users who are there only through a group under assignedGroups, not assignedTo. Replaces all currently assigned groups — include the existing groups to keep them; pass [] to clear. Groups do not take a per-group percentage. (BacklogTask, Bug, ScheduledTask)",
+            },
             confidence: {
               type: 'string',
               enum: ['none', 'low', 'medium', 'high'],
@@ -348,7 +481,7 @@ export class TaskCrudTools extends TaskToolsBase {
               type: 'array',
               items: { type: 'string' },
               description:
-                'Release IDs to tag the item to. Use "NoRelease" to clear inherited releases, "-1" to inherit parent releases (BacklogTask, Bug, ScheduledTask, Sprint)',
+                'Release IDs to tag the item to (BacklogTask, Bug, ScheduledTask, Sprint). Replaces all of the item own tags. ["NoRelease"] = no release, overriding inherited ones; ["-1"] or [] = inherit from the parent again. "NoRelease" and "-1" must be the only entry. get_tasks releases shows the effective tags, including inherited ones and without releases you cannot access, so adding to that list can pin inherited tags and drop hidden ones — tell the user when you do',
             },
 
             // -- BacklogTask & Bug --
@@ -508,7 +641,7 @@ export class TaskCrudTools extends TaskToolsBase {
     const MAX_IDS = 20;
     const ids = taskIds.slice(0, MAX_IDS);
 
-    const result = await this.graphqlClient.query<{
+    type GetTasksResult = {
       itemsByIDs: Array<{
         id: string;
         localID: string;
@@ -538,14 +671,53 @@ export class TaskCrudTools extends TaskToolsBase {
         workRemaining?: number;
         workflow?: { id: string; name: string };
         workflowStatus?: { id: string; name: string };
-        assignedTo?: Array<{ user: { id: string; name: string } }>;
+        assignedTo?: Assignee[];
+        assignedGroups?: Array<{
+          id: string;
+          name: string;
+          users: Array<{ id: string; name: string } | null>;
+        }>;
+        date?: string;
+        releases?: TaskRelease[];
       }>;
-    }>(GET_TASKS_QUERY, { ids }, authToken);
+    };
 
-    const items = result.itemsByIDs;
+    // Release tags are read per item, and one failure fails the whole query.
+    // Rather than lose every item, retry once without them.
+    let result: GetTasksResult;
+    let releasesError: string | undefined;
+    try {
+      result = await this.queryWithGroupFallback<GetTasksResult>(
+        GET_TASKS_QUERY,
+        { ids },
+        authToken,
+      );
+    } catch (error) {
+      try {
+        result = await this.queryWithGroupFallback<GetTasksResult>(
+          GET_TASKS_WITHOUT_RELEASES_QUERY,
+          { ids },
+          authToken,
+        );
+      } catch {
+        throw error;
+      }
+      releasesError = errorMessage(error);
+    }
+
+    const items = result.itemsByIDs.map((item) =>
+      withDirectAssigneesOnly(
+        item.releases
+          ? { ...item, releases: item.releases.map(withoutNoReleaseDate) }
+          : item,
+      ),
+    );
     const response: Record<string, unknown> = { items };
     if (taskIds.length > MAX_IDS) {
       response.warning = `Only the first ${MAX_IDS} of ${taskIds.length} requested IDs were fetched. Pass fewer IDs or make multiple calls.`;
+    }
+    if (releasesError !== undefined) {
+      response.releasesWarning = `Release tags could not be read for these items (${releasesError}), so they have no releases field. Call get_tasks on fewer IDs to find the item that fails.`;
     }
 
     return {
@@ -649,7 +821,7 @@ export class TaskCrudTools extends TaskToolsBase {
       project: { id: string; name: string; backlog: { id: string } };
     }>(GET_PROJECT_BACKLOG_QUERY, { id: projectId }, authToken);
 
-    const taskInput: Record<string, unknown> = { name: args.name as string };
+    const taskInput: Record<string, unknown> = { name: args.name };
     if (args.priority) taskInput.backlogPriority = args.priority;
     if (args.parentItemId) taskInput.indentationLevel = 1;
 
@@ -671,13 +843,22 @@ export class TaskCrudTools extends TaskToolsBase {
       }>;
     }>(CREATE_BACKLOG_TASKS_MUTATION, vars, authToken);
 
+    const task = result.createBacklogTasks[0];
+    const assignment = await this.applyPostCreateAssignments(
+      task,
+      'BacklogTask',
+      args,
+      authToken,
+    );
+
     return {
       content: [
         {
           type: 'text',
           text: JSON.stringify({
             message: 'Backlog task created successfully',
-            task: result.createBacklogTasks[0],
+            task,
+            ...assignment,
           }),
         },
       ],
@@ -695,7 +876,7 @@ export class TaskCrudTools extends TaskToolsBase {
       project: { id: string; name: string; qa: { id: string } };
     }>(GET_PROJECT_QA_QUERY, { id: projectId }, authToken);
 
-    const bugInput: Record<string, unknown> = { name: args.name as string };
+    const bugInput: Record<string, unknown> = { name: args.name };
     if (args.detailedDescription)
       bugInput.detailedDescription = args.detailedDescription;
     if (args.stepsToReproduce)
@@ -723,13 +904,22 @@ export class TaskCrudTools extends TaskToolsBase {
       authToken,
     );
 
+    const bug = result.createBugs[0];
+    const assignment = await this.applyPostCreateAssignments(
+      bug,
+      'Bug',
+      args,
+      authToken,
+    );
+
     return {
       content: [
         {
           type: 'text',
           text: JSON.stringify({
             message: `Bug created successfully in project "${projectResult.project.name}"`,
-            bug: result.createBugs[0],
+            bug,
+            ...assignment,
           }),
         },
       ],
@@ -743,7 +933,7 @@ export class TaskCrudTools extends TaskToolsBase {
     validateRequired(args, ['projectId'], 'create_item(scheduled_task)');
     const projectId = args.projectId as string;
 
-    const taskInput: Record<string, unknown> = { name: args.name as string };
+    const taskInput: Record<string, unknown> = { name: args.name };
     if (args.estimatedDays !== undefined)
       taskInput.estimatedDays = args.estimatedDays;
     if (args.start) taskInput.start = args.start;
@@ -771,13 +961,22 @@ export class TaskCrudTools extends TaskToolsBase {
       }>;
     }>(CREATE_SCHEDULED_TASK_MUTATION, vars, authToken);
 
+    const task = result.createScheduledTasks[0];
+    const assignment = await this.applyPostCreateAssignments(
+      task,
+      'ScheduledTask',
+      args,
+      authToken,
+    );
+
     return {
       content: [
         {
           type: 'text',
           text: JSON.stringify({
             message: 'Scheduled task created successfully',
-            task: result.createScheduledTasks[0],
+            task,
+            ...assignment,
           }),
         },
       ],
@@ -791,7 +990,7 @@ export class TaskCrudTools extends TaskToolsBase {
     validateRequired(args, ['projectId'], 'create_item(sprint)');
     const projectId = args.projectId as string;
 
-    const sprintInput: Record<string, unknown> = { name: args.name as string };
+    const sprintInput: Record<string, unknown> = { name: args.name };
     if (args.start) sprintInput.start = args.start;
     if (args.finish) sprintInput.finish = args.finish;
 
@@ -841,7 +1040,7 @@ export class TaskCrudTools extends TaskToolsBase {
     validateRequired(args, ['projectId'], 'create_item(release)');
     const projectId = args.projectId as string;
 
-    const releaseInput: Record<string, unknown> = { name: args.name as string };
+    const releaseInput: Record<string, unknown> = { name: args.name };
     if (args.date) releaseInput.date = args.date;
 
     const vars: Record<string, unknown> = {
@@ -884,7 +1083,7 @@ export class TaskCrudTools extends TaskToolsBase {
     validateRequired(args, ['sprintId'], 'create_item(sprint_task)');
     const sprintId = args.sprintId as string;
 
-    const taskInput: Record<string, unknown> = { name: args.name as string };
+    const taskInput: Record<string, unknown> = { name: args.name };
     if (args.priority) taskInput.backlogPriority = args.priority;
     if (args.parentItemId) taskInput.indentationLevel = 1;
 
@@ -906,17 +1105,169 @@ export class TaskCrudTools extends TaskToolsBase {
       }>;
     }>(CREATE_SPRINT_TASKS_MUTATION, vars, authToken);
 
+    const task = result.createSprintTasks[0];
+    // Sprint tasks are BacklogTask items committed to the sprint. Assignment
+    // requires the users to be sprint members first (set allocations on the
+    // Sprint); the server errors otherwise.
+    const assignment = await this.applyPostCreateAssignments(
+      task,
+      'BacklogTask',
+      args,
+      authToken,
+    );
+
     return {
       content: [
         {
           type: 'text',
           text: JSON.stringify({
             message: 'Sprint task created successfully',
-            task: result.createSprintTasks[0],
+            task,
+            ...assignment,
           }),
         },
       ],
     };
+  }
+
+  /**
+   * Run a query or mutation that selects the group assignment fields, and on
+   * a server from before group assignment run it again without them. The
+   * server rejects the unknown fields before running anything, so a mutation
+   * is not applied twice.
+   */
+  private async queryWithGroupFallback<T>(
+    query: string,
+    variables: Record<string, unknown>,
+    authToken: string,
+  ): Promise<T> {
+    try {
+      return await this.graphqlClient.query<T>(query, variables, authToken);
+    } catch (error) {
+      if (!isGroupFieldUnsupported(error)) throw error;
+    }
+    try {
+      return await this.graphqlClient.query<T>(
+        withoutGroupFields(query),
+        variables,
+        authToken,
+      );
+    } catch (error) {
+      if (/"assignedGroups" is not defined/.test(errorMessage(error))) {
+        throw new Error(
+          'This P4 Plan server does not support assigning user groups (assignedGroups); it needs a newer P4 Plan version. Assign the group members individually with assignedTo instead',
+          { cause: error },
+        );
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Group names or IDs to group IDs, checked against the groups assignable in
+   * the project. [] (or null) removes all groups.
+   */
+  private async resolveAssignedGroups(
+    value: unknown,
+    projectId: string,
+    toolName: string,
+    authToken: string,
+  ): Promise<string[]> {
+    if (value === null) return [];
+    if (!Array.isArray(value)) {
+      throw new Error(
+        `${toolName}: 'assignedGroups' must be an array of group names or IDs (see list_project_groups); [] removes all groups`,
+      );
+    }
+    const entries = value
+      .map((entry: unknown) =>
+        typeof entry === 'string' || typeof entry === 'number'
+          ? String(entry).trim()
+          : '',
+      )
+      .filter((entry) => entry !== '');
+    if (entries.length === 0) return [];
+
+    const { groups } = await this.getAssignableUsersAndGroups(
+      projectId,
+      authToken,
+    );
+    return [
+      ...new Set(
+        entries.map((entry) =>
+          resolveNamedId(
+            toolName,
+            entry,
+            groups,
+            'user group',
+            'list_project_groups',
+          ),
+        ),
+      ),
+    ];
+  }
+
+  /**
+   * Apply user/group assignments to a freshly created task.
+   *
+   * The create mutations do not accept assignees, so create_item assigns in a
+   * second step via the type's update mutation. Returns { assignment } with
+   * the resulting assignees, { assignmentError } when that step fails (the
+   * item exists by then, so the caller must not create it again), or {} when
+   * nothing was requested.
+   */
+  private async applyPostCreateAssignments(
+    task: { id: string; projectID: string },
+    taskType: string,
+    args: Record<string, unknown>,
+    authToken: string,
+  ): Promise<Record<string, unknown>> {
+    const assignedTo = args.assignedTo as
+      | Array<{ userID: string; percentageAllocation?: number }>
+      | undefined;
+    const hasUsers = Array.isArray(assignedTo) && assignedTo.length > 0;
+    const hasGroups =
+      Array.isArray(args.assignedGroups) && args.assignedGroups.length > 0;
+    if (!hasUsers && !hasGroups) return {};
+
+    try {
+      const input: Record<string, unknown> = { id: task.id };
+      if (hasUsers) {
+        input.assignedTo = assignedTo.map((entry) => ({
+          userID: entry.userID,
+          percentageAllocation: entry.percentageAllocation ?? 100,
+        }));
+      }
+      if (hasGroups) {
+        input.assignedGroups = await this.resolveAssignedGroups(
+          args.assignedGroups,
+          task.projectID,
+          'create_item',
+          authToken,
+        );
+      }
+
+      const { mutation, resultKey } = this.buildUpdateMutation(
+        taskType,
+        `id\n        ${ASSIGNMENT_RETURN_FIELDS}`,
+      );
+      const result = await this.queryWithGroupFallback<Record<string, unknown>>(
+        mutation,
+        { input },
+        authToken,
+      );
+      return {
+        assignment: withDirectAssigneesOnly(
+          result[resultKey] as Record<string, unknown> & {
+            assignedTo?: Assignee[];
+          },
+        ),
+      };
+    } catch (error) {
+      return {
+        assignmentError: `The item was created, but assigning it failed: ${errorMessage(error)}. Do not create it again: fix the assignment with update_item on item ${task.id}`,
+      };
+    }
   }
 
   private async updateTaskStatus(
@@ -1016,7 +1367,11 @@ export class TaskCrudTools extends TaskToolsBase {
     if (args.hyperlink !== undefined) updateInput.hyperlink = args.hyperlink;
     if (args.confidence !== undefined) updateInput.confidence = args.confidence;
     if (args.risk !== undefined) updateInput.risk = args.risk;
-    if (args.releaseIDs !== undefined) updateInput.releaseIDs = args.releaseIDs;
+    if (args.releaseIDs !== undefined)
+      updateInput.releaseIDs = normalizeReleaseIds(
+        args.releaseIDs,
+        'update_item',
+      );
 
     const allocations = args.allocations as
       | {
@@ -1131,7 +1486,8 @@ export class TaskCrudTools extends TaskToolsBase {
     if (args.workflowStatusId !== undefined)
       input.workflowStatusID = args.workflowStatusId;
     if (args.workflowID !== undefined) input.workflowID = args.workflowID;
-    if (args.releaseIDs !== undefined) input.releaseIDs = args.releaseIDs;
+    if (args.releaseIDs !== undefined)
+      input.releaseIDs = normalizeReleaseIds(args.releaseIDs, 'update_item');
 
     // Assignment: pass through assignedTo, defaulting percentageAllocation to 100
     if (args.assignedTo !== undefined) {
@@ -1143,6 +1499,19 @@ export class TaskCrudTools extends TaskToolsBase {
         userID: entry.userID,
         percentageAllocation: entry.percentageAllocation ?? 100,
       }));
+    }
+
+    // Group assignment: group names or IDs, resolved in the item's project
+    if (args.assignedGroups !== undefined) {
+      const { item } = await this.graphqlClient.query<{
+        item: { projectID: string };
+      }>(GET_ITEM_PROJECT_QUERY, { id: taskId }, authToken);
+      input.assignedGroups = await this.resolveAssignedGroups(
+        args.assignedGroups,
+        item.projectID,
+        'update_item',
+        authToken,
+      );
     }
 
     // Priority field name differs by type
@@ -1283,17 +1652,22 @@ export class TaskCrudTools extends TaskToolsBase {
       returnFields,
     );
 
-    const result = await this.graphqlClient.query<Record<string, unknown>>(
+    const result = await this.queryWithGroupFallback<Record<string, unknown>>(
       mutation,
       { input },
       authToken,
+    );
+    const updated = withDirectAssigneesOnly(
+      result[resultKey] as Record<string, unknown> & {
+        assignedTo?: Assignee[];
+      },
     );
 
     return {
       content: [
         {
           type: 'text',
-          text: `Updated ${taskType}: ${JSON.stringify(result[resultKey])}`,
+          text: `Updated ${taskType}: ${JSON.stringify(updated)}`,
         },
       ],
     };

@@ -94,6 +94,16 @@ describe('jsonSchemaPropertyToZod', () => {
       expect(parse(strings, '1, 2,')).toEqual(['1', '2']);
     });
 
+    it('keeps a plain string as one entry when keepCommas is set', () => {
+      const labels = { ...strings, keepCommas: true };
+      expect(parse(labels, 'Yes, with caveats')).toEqual(['Yes, with caveats']);
+      expect(parse(labels, '["Yes, with caveats","No"]')).toEqual([
+        'Yes, with caveats',
+        'No',
+      ]);
+      expect(accepts(labels, '')).toBe(false);
+    });
+
     it('parses a JSON-encoded object instead of splitting it on commas', () => {
       const items = {
         type: 'array',

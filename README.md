@@ -171,7 +171,7 @@ The image is published to Docker Hub at [`perforce/p4plan-mcp`](https://hub.dock
 
 > **Note:** Use `host.docker.internal` (macOS/Windows) or `172.17.0.1` (Linux) to reach the P4 Plan GraphQL API running on the host machine.
 
-> **Pin a specific version** by replacing `:latest` with `:2026.3.2` (or whichever tag) for reproducible deployments.
+> **Pin a specific version** by replacing `:latest` with `:2026.4.0` (or whichever tag) for reproducible deployments.
 
 **Build locally** (for development against unreleased changes):
 
@@ -377,6 +377,7 @@ Tool arguments are parsed leniently, so less capable models succeed more often. 
 
 - **Parameters**: `taskIds` (array of strings, max 20) -- database item IDs, i.e. the `id` returned by other tools
 - Every item response includes both `id` (the database ID that all tools take) and `localID` (the number shown in the P4 Plan UI's "ID" column).
+- Releases include their `date`. Tasks and sprints include `releases`: the releases they're effectively tagged with, their own or inherited from the parent or, for a committed item, its backlog item, without releases the user can't access (`NoRelease` when set to no release, `[]` when nothing is tagged or inherited). If reading the tags fails, the items are returned without `releases` and with a `releasesWarning`.
 - **Use cases**: Full item details, link inspection, batch retrieval of multiple items
 
 </details>
@@ -396,7 +397,7 @@ Tool arguments are parsed leniently, so less capable models succeed more often. 
   <summary><strong><code>create_item</code></strong> - Create any item type</summary>
 
 - **Types**: `backlog_task`, `bug`, `scheduled_task`, `sprint`, `release`, `sprint_task`
-- **Parameters**: `type`, `name`, `projectId`, `parentItemId`, `previousItemId`, and type-specific fields
+- **Parameters**: `type`, `name`, `projectId`, `parentItemId`, `previousItemId`, and type-specific fields. `assignedTo` (users) and `assignedGroups` (group names or IDs) may be combined to assign the new item on creation. If that assignment fails, the result has the created item and an `assignmentError`.
 - **Use cases**: Task creation, sprint creation, bug filing
 
 </details>
@@ -405,7 +406,8 @@ Tool arguments are parsed leniently, so less capable models succeed more often. 
   <summary><strong><code>update_item</code></strong> - Update any item (auto-detects type)</summary>
 
 - **Types**: BacklogTask, Bug, ScheduledTask, Sprint, Release
-- **Parameters**: `itemId`, plus any updatable fields (name, status, assignedTo, points, etc.)
+- **Parameters**: `itemId`, plus any updatable fields (name, status, `assignedTo`, `assignedGroups`, points, etc.)
+- **Assignees**: `assignedTo` assigns individual users (each with an optional `percentageAllocation`); `assignedGroups` assigns whole user groups by name or ID (the server materializes and keeps their members in sync). The two may be combined freely. `get_tasks` lists users who are on an item only through a group under `assignedGroups`, not `assignedTo`. Group assignment needs a P4 Plan server that supports it.
 - **Use cases**: Status updates, assignments, estimation, sprint configuration
 
 </details>
@@ -443,6 +445,14 @@ Tool arguments are parsed leniently, so less capable models succeed more often. 
 
 - **Parameters**: `projectId` (planning, backlog or QA ID), `name`, `columnType`, `activated`, `readOnly`, plus type-specific `unitName`, `updateOn*`/`updateOnlyFirstTime`, `useForTimeReporting`/`updateWorkRemaining`, `dropListItems` (labels, or objects with `icon`, `autoAssignToUsers`, `autoAssignToUserGroups`)
 - **Use cases**: Set up a project's columns without the UI. Requires main project manager rights
+
+</details>
+
+<details>
+  <summary><strong><code>update_custom_column</code></strong> - Change an existing custom column: rename it, change its settings or its drop-list options</summary>
+
+- **Parameters**: `projectId`, `columnId` (ID or name), and any of `name`, `activated`, `readOnly`, type-specific `unitName`, `updateOn*`/`updateOnlyFirstTime`, `useForTimeReporting`/`updateWorkRemaining`, and for drop lists `addDropListItems`, `updateDropListItems`, `removeDropListItems`, `dropListItemOrder` (options by ID or current name)
+- **Use cases**: Keep a drop list in step with its data, rename or lock a column. Requires main project manager rights. Renaming a column or changing its options can give it a new ID, returned as `columnId` with `previousColumnId` and `columnIdChanged`
 
 </details>
 
@@ -598,6 +608,18 @@ Tool arguments are parsed leniently, so less capable models succeed more often. 
 
 - **Parameters**: `projectId`
 - **Use cases**: Find user IDs for assignments, sprint member management
+
+</details>
+
+### Groups
+
+<details>
+  <summary><strong><code>list_project_groups</code></strong> - List user groups in a project</summary>
+
+- **Parameters**: `projectId`
+- Returns each group's `id`, `name`, `scope` (project-specific or global), `memberCount`, and members. Use a group name or `id` in the `assignedGroups` argument of `create_item`/`update_item` to assign the whole group to a task — the server materializes the current members into the assignee list and keeps them in sync as membership changes.
+- **Note**: user groups cannot be @mentioned in comments (P4 Plan has no group-mention concept); mention individual members instead.
+- **Use cases**: Find groups for team assignment, team roster inspection
 
 </details>
 

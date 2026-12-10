@@ -4,7 +4,11 @@
 import type { ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
 import { GraphQLClientService } from '../graphql-client/graphql-client.service';
 import { McpToolResult, ToolCallContext } from './tools.service';
-import { GET_PROJECT_SECTIONS_QUERY, GET_TASK_TYPE_QUERY } from '../graphql';
+import {
+  GET_ASSIGNABLE_USERS_AND_GROUPS_QUERY,
+  GET_PROJECT_SECTIONS_QUERY,
+  GET_TASK_TYPE_QUERY,
+} from '../graphql';
 
 /**
  * Tool registration interface
@@ -151,6 +155,33 @@ export function validateRequired(
  */
 export abstract class TaskToolsBase {
   constructor(protected readonly graphqlClient: GraphQLClientService) {}
+
+  /**
+   * The users and user groups that can be assigned in a project (any section
+   * ID works). Null entries are left out.
+   */
+  protected async getAssignableUsersAndGroups(
+    projectId: string,
+    authToken: string,
+  ): Promise<{ users: NamedId[]; groups: NamedId[] }> {
+    const { projectAvailableUsersAndGroups } = await this.graphqlClient.query<{
+      projectAvailableUsersAndGroups: Array<
+        (NamedId & { __typename: string }) | null
+      >;
+    }>(GET_ASSIGNABLE_USERS_AND_GROUPS_QUERY, { id: projectId }, authToken);
+    const candidates = projectAvailableUsersAndGroups.filter(
+      (candidate): candidate is NamedId & { __typename: string } =>
+        candidate !== null,
+    );
+    return {
+      users: candidates.filter(
+        (candidate) => candidate.__typename !== 'UserGroup',
+      ),
+      groups: candidates.filter(
+        (candidate) => candidate.__typename === 'UserGroup',
+      ),
+    };
+  }
 
   /**
    * Helper to get project section IDs (main, backlog, QA)

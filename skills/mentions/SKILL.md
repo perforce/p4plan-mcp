@@ -56,6 +56,7 @@ Both tools now return `userLink` as a normal field. Copy it verbatim.
 - **Percent-encode special characters in the URL.** Spaces become `%20`, `>` becomes `%3E`. The `userLink` returned by the API is already correctly encoded — copy it verbatim and don't modify.
 - **One `<a>` element per mention.** Don't wrap multiple `@names` in a single `<a>`.
 - **Mentions live inside the HTML body**, not at the top level — wrap your comment in `<html><body><p>...</p></body></html>` if it contains a mention. See the [comment-html-format](../comment-html-format/SKILL.md) skill for the surrounding format.
+- **Only individual users can be mentioned.** P4 Plan has no concept of mentioning a user **group** — groups have no `userLink`, and a group link would not notify anyone. To ping a team, mention its members individually (list them with `list_project_groups`, then look up each member's `userLink`). Groups are still first-class for *assignment* — see the [task-management](../task-management/SKILL.md) skill.
 
 ## Caveat: server-side notifications
 

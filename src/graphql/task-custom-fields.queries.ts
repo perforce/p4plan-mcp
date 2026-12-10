@@ -387,6 +387,29 @@ export const GET_ASSIGNABLE_USERS_AND_GROUPS_QUERY = /* GraphQL */ `
   }
 `;
 
+// The groups assignable in a project: project-specific and available global
+// groups. project.userGroups would leave out the project-specific ones.
+export const LIST_PROJECT_GROUPS_QUERY = /* GraphQL */ `
+  query ListProjectGroups($id: ID!) {
+    projectAvailableUsersAndGroups(projectID: $id) {
+      __typename
+      ... on UserGroup {
+        id
+        name
+        sortName
+        project {
+          id
+          name
+        }
+        users {
+          id
+          name
+        }
+      }
+    }
+  }
+`;
+
 const CREATED_COLUMN_FIELDS = /* GraphQL */ `
   id
   projectID
@@ -471,3 +494,31 @@ export const CREATE_CUSTOM_COLUMN_MUTATIONS: Record<string, string> = {
     CREATED_DROP_LIST_FIELDS,
   ),
 };
+
+export const UPDATE_CUSTOM_COLUMN_MUTATION = /* GraphQL */ `
+  mutation UpdateCustomColumn(
+    $projectID: ID!
+    $columnID: ID!
+    $input: UpdateCustomColumnInput!
+  ) {
+    updateCustomColumn(
+      projectID: $projectID
+      columnID: $columnID
+      updateCustomColumnInput: $input
+    ) {
+      ${CREATED_COLUMN_FIELDS}
+      ... on NumberCustomColumn {
+        ${CREATED_UNIT_FIELDS}
+      }
+      ... on DecimalNumberCustomColumn {
+        ${CREATED_UNIT_FIELDS}
+      }
+      ... on SingleSelectionDropListCustomColumn {
+        ${CREATED_DROP_LIST_FIELDS}
+      }
+      ... on MultipleSelectionDropListCustomColumn {
+        ${CREATED_DROP_LIST_FIELDS}
+      }
+    }
+  }
+`;

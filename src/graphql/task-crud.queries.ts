@@ -76,6 +76,20 @@ export const GET_TASKS_QUERY = /* GraphQL */ `
             id
             name
           }
+          viaGroup
+        }
+        assignedGroups {
+          id
+          name
+          users {
+            id
+            name
+          }
+        }
+        releases {
+          id
+          name
+          date
         }
       }
       ... on BacklogTask {
@@ -127,10 +141,27 @@ export const GET_TASKS_QUERY = /* GraphQL */ `
           }
           percentageAllocation
         }
+        releases {
+          id
+          name
+          date
+        }
+      }
+      ... on Release {
+        date
       }
     }
   }
 `;
+
+/**
+ * GET_TASKS_QUERY without the release tags of tasks and sprints, for when
+ * reading one item's tags fails the whole query.
+ */
+export const GET_TASKS_WITHOUT_RELEASES_QUERY = GET_TASKS_QUERY.replace(
+  /\n\s*releases \{\s*id\s*name\s*date\s*\}/g,
+  '',
+);
 
 export const CREATE_BACKLOG_TASKS_MUTATION = /* GraphQL */ `
   mutation CreateBacklogTasks(
@@ -202,8 +233,22 @@ export const SEARCH_TASKS_QUERY = /* GraphQL */ `
 // Note: Update mutations are built dynamically by buildUpdateMutation helper
 // based on task type (BacklogTask, Bug, ScheduledTask)
 
-const assignedToFields = `assignedTo {
+/**
+ * Assignees of a task: users (viaGroup marks the ones only there through an
+ * assigned group) and the assigned groups with their members. Servers before
+ * group assignment reject the group fields.
+ */
+export const ASSIGNMENT_RETURN_FIELDS = `assignedTo {
           user {
+            id
+            name
+          }
+          viaGroup
+        }
+        assignedGroups {
+          id
+          name
+          users {
             id
             name
           }
@@ -221,7 +266,7 @@ export const UPDATE_ITEM_RETURN_FIELDS: Record<string, string> = {
         workRemaining
         detailedDescription
         stepsToReproduce
-        ${assignedToFields}
+        ${ASSIGNMENT_RETURN_FIELDS}
         workflowStatus {
           id
           name
@@ -237,7 +282,7 @@ export const UPDATE_ITEM_RETURN_FIELDS: Record<string, string> = {
         percentCompleted
         isUserStory
         userStory
-        ${assignedToFields}
+        ${ASSIGNMENT_RETURN_FIELDS}
         workflowStatus {
           id
           name
@@ -254,7 +299,7 @@ export const UPDATE_ITEM_RETURN_FIELDS: Record<string, string> = {
         workRemaining
         isUserStory
         userStory
-        ${assignedToFields}
+        ${ASSIGNMENT_RETURN_FIELDS}
         workflowStatus {
           id
           name

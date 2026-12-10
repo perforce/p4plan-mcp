@@ -15,6 +15,7 @@ import {
   findProjectByName,
   READ_ONLY_ANNOTATIONS,
   writeAnnotations,
+  describeCandidates,
 } from './task-helpers';
 import {
   GET_WORKFLOWS_QUERY,
@@ -26,8 +27,8 @@ import {
   GET_CUSTOM_FIELDS_SET_QUERY,
   SET_CUSTOM_FIELD_MUTATIONS,
   CREATE_CUSTOM_COLUMN_MUTATIONS,
+  UPDATE_CUSTOM_COLUMN_MUTATION,
   GET_COLUMN_NAMES_QUERY,
-  GET_ASSIGNABLE_USERS_AND_GROUPS_QUERY,
   LIST_PROJECTS_QUERY,
 } from '../graphql';
 
@@ -66,6 +67,27 @@ const TYPE_SPECIFIC_PARAMETERS: Record<string, string[]> = {
   useForTimeReporting: ['timeSpent'],
   updateWorkRemaining: ['timeSpent'],
   dropListItems: DROP_LIST_COLUMN_TYPES,
+};
+
+const DROP_LIST_UPDATE_PARAMETERS = [
+  'addDropListItems',
+  'updateDropListItems',
+  'removeDropListItems',
+  'dropListItemOrder',
+];
+
+const UPDATE_TYPE_SPECIFIC_PARAMETERS: Record<string, string[]> = {
+  ...Object.fromEntries(
+    Object.entries(TYPE_SPECIFIC_PARAMETERS).filter(
+      ([parameter]) => parameter !== 'dropListItems',
+    ),
+  ),
+  ...Object.fromEntries(
+    DROP_LIST_UPDATE_PARAMETERS.map((parameter) => [
+      parameter,
+      DROP_LIST_COLUMN_TYPES,
+    ]),
+  ),
 };
 
 const COLUMN_TYPE_ALIASES: Record<string, string> = {
@@ -112,7 +134,7 @@ const COLUMN_TYPE_ALIASES: Record<string, string> = {
   ),
 };
 
-const DROP_LIST_ITEM_ICONS = [
+const DROP_LIST_ITEM_ICONS: string[] = [
   'default',
   'whiteBox',
   'greenBox',
@@ -170,6 +192,207 @@ const DROP_LIST_ITEM_ICONS = [
   'stop',
 ];
 
+const DROP_LIST_ITEM_ICON_SCHEMA = {
+  type: 'string',
+  enum: DROP_LIST_ITEM_ICONS,
+  enumAliases: { none: 'noIcon' },
+  description:
+    'Optional icon. Colours: greenCircle/greenBox, yellowCircle/yellowBox, redCircle/redBox, blueCircle/blueBox, orangeCircle/orangeBox, magentaCircle/magentaBox (purple/pink), whiteBox. Also check, noBox, yesBox, questionBox, warningTriangleRed, warningTriangleYellow, information, locked, highPriorityBox…',
+};
+
+const AUTO_ASSIGN_USERS_SCHEMA = {
+  type: 'array',
+  items: { type: 'string' },
+  description:
+    'singleSelectionDropList only: users (IDs or names from list_project_users) auto-assigned when this option is chosen. Multi-select columns store it but never auto-assign — tell the user',
+};
+
+const AUTO_ASSIGN_USER_GROUPS_SCHEMA = {
+  type: 'array',
+  items: { type: 'string' },
+  description:
+    'singleSelectionDropList only: user groups (IDs or names) auto-assigned when this option is chosen',
+};
+
+const DROP_LIST_ITEM_SCHEMA = {
+  anyOf: [
+    {
+      type: 'object',
+      properties: {
+        name: {
+          type: 'string',
+          description: 'The option label',
+        },
+        icon: DROP_LIST_ITEM_ICON_SCHEMA,
+        autoAssignToUsers: AUTO_ASSIGN_USERS_SCHEMA,
+        autoAssignToUserGroups: AUTO_ASSIGN_USER_GROUPS_SCHEMA,
+      },
+      required: ['name'],
+    },
+    { type: 'string', description: 'The option label' },
+  ],
+};
+
+interface CustomColumnDefinition {
+  id: string;
+  name: string;
+  __typename: string;
+  items?: NamedId[];
+}
+
+interface DropListItemUpdateArgs {
+  option?: string;
+  name?: string;
+  icon?: string;
+  autoAssignToUsers?: string[];
+  autoAssignToUserGroups?: string[];
+}
+
+function columnTypeFromTypename(typename: string): string {
+  const typeName = typename.replace(/CustomColumn$/, '');
+  return typeName.charAt(0).toLowerCase() + typeName.slice(1);
+}
+
+/**
+ * Find a drop-list option by name or ID. Option IDs are 1..N, so a label such
+ * as "5" can also be another option's ID: names win, and a clash is an error
+ * resolved with a "name:" or "id:" prefix. renamedOptions (new names from the
+ * same call) are only tried when nothing else matches.
+ */
+function findDropListOption(
+  toolName: string,
+  value: string,
+  options: NamedId[],
+  columnName: string,
+  renamedOptions: NamedId[] = [],
+): string | undefined {
+  const text = value.trim();
+  const byName = (candidates: NamedId[], name: string) =>
+    candidates.filter(
+      (option) => option.name.toLowerCase() === name.toLowerCase(),
+    );
+  const unique = (matches: NamedId[], shown: string): string | undefined => {
+    if (matches.length > 1) {
+      throw new Error(
+        `${toolName}: drop-list option name "${shown}" of "${columnName}" is ambiguous: ${matches.map((option) => `${option.name} (ID ${option.id})`).join(', ')}. Pass "id:<option ID>" instead`,
+      );
+    }
+    return matches[0]?.id;
+  };
+
+  const nameMatches = byName(options, text);
+  const idMatch = options.find((option) => option.id === text);
+  if (
+    nameMatches.length === 1 &&
+    idMatch !== undefined &&
+    idMatch !== nameMatches[0]
+  ) {
+    throw new Error(
+      `${toolName}: "${text}" is both the label of option ID ${nameMatches[0].id} and the ID of option "${idMatch.name}" in "${columnName}". Pass "name:${text}" for the option labelled ${text}, or "id:${text}" for option "${idMatch.name}"`,
+    );
+  }
+  if (nameMatches.length > 0) return unique(nameMatches, text);
+  if (idMatch) return idMatch.id;
+
+  const renamedMatch = unique(byName(renamedOptions, text), text);
+  if (renamedMatch) return renamedMatch;
+
+  const prefixed = /^(id|name)\s*:\s*(.+)$/i.exec(text);
+  if (prefixed) {
+    const key = prefixed[2].trim();
+    return prefixed[1].toLowerCase() === 'id'
+      ? options.find((option) => option.id === key)?.id
+      : unique(byName(options, key), key);
+  }
+  return undefined;
+}
+
+function resolveDropListOption(
+  toolName: string,
+  value: string,
+  options: NamedId[],
+  columnName: string,
+  renamedOptions: NamedId[] = [],
+): string {
+  const id = findDropListOption(
+    toolName,
+    value,
+    options,
+    columnName,
+    renamedOptions,
+  );
+  if (id !== undefined) return id;
+  throw new Error(
+    `${toolName}: unknown drop-list option of "${columnName}" "${value.trim()}" — see get_custom_columns. ${describeCandidates(options)}`,
+  );
+}
+
+/**
+ * Resolve a list of options. An entry is first read whole, since labels may
+ * contain commas; only if that fails is "Low, High" split into two options.
+ */
+function resolveDropListOptions(
+  toolName: string,
+  values: unknown[],
+  options: NamedId[],
+  columnName: string,
+  renamedOptions: NamedId[] = [],
+): string[] {
+  return values.flatMap((value) => {
+    const text = String(value);
+    const id = findDropListOption(
+      toolName,
+      text,
+      options,
+      columnName,
+      renamedOptions,
+    );
+    if (id !== undefined) return [id];
+    const parts = text
+      .split(',')
+      .map((part) => part.trim())
+      .filter((part) => part.length > 0);
+    if (parts.length < 2) {
+      return [resolveDropListOption(toolName, text, options, columnName)];
+    }
+    return parts.map((part) =>
+      resolveDropListOption(
+        toolName,
+        part,
+        options,
+        columnName,
+        renamedOptions,
+      ),
+    );
+  });
+}
+
+/**
+ * Removed options whose IDs a later update can hand out again: new option IDs
+ * continue after the highest ID the column has, so removing the options with
+ * the highest IDs (without adding any in the same call) frees their IDs.
+ */
+function findReusableOptions(
+  column: CustomColumnDefinition,
+  input: Record<string, unknown>,
+): NamedId[] {
+  const removedIds =
+    (input.removeDropListItemIDs as string[] | undefined) ?? [];
+  const added = (input.addDropListItems as unknown[] | undefined) ?? [];
+  if (removedIds.length === 0 || added.length > 0) return [];
+  const options = column.items ?? [];
+  const highestRemaining = Math.max(
+    0,
+    ...options
+      .filter((option) => !removedIds.includes(option.id))
+      .map((option) => Number(option.id)),
+  );
+  return options.filter(
+    (option) =>
+      removedIds.includes(option.id) && Number(option.id) > highestRemaining,
+  );
+}
+
 interface DropListItemArgs {
   name: string;
   icon?: string;
@@ -189,17 +412,19 @@ function isJsonObjectOrArray(value: string): boolean {
 function parseDropListItems(
   rawItems: unknown,
   columnType: string,
+  toolName = 'create_custom_column',
+  parameter = 'dropListItems',
 ): DropListItemArgs[] {
   if (!Array.isArray(rawItems) || rawItems.length === 0) {
     throw new Error(
-      `create_custom_column: 'dropListItems' with at least one option is required for ${columnType}, e.g. ["Frontend","Backend"]`,
+      `${toolName}: '${parameter}' with at least one option is required for ${columnType}, e.g. ["Frontend","Backend"]`,
     );
   }
 
   const items = rawItems.map((rawItem: unknown, index) => {
     if (typeof rawItem === 'string' && isJsonObjectOrArray(rawItem)) {
       throw new Error(
-        `create_custom_column: dropListItems[${index}] is not a valid option: ${rawItem}. Use a plain label or an object with name and optional icon, autoAssignToUsers, autoAssignToUserGroups (not label/color); icon must be a listed value, e.g. purple = magentaCircle`,
+        `${toolName}: ${parameter}[${index}] is not a valid option: ${rawItem}. Use a plain label or an object with name and optional icon, autoAssignToUsers, autoAssignToUserGroups (not label/color); icon must be a listed value, e.g. purple = magentaCircle`,
       );
     }
     const item = (
@@ -207,9 +432,7 @@ function parseDropListItems(
     ) as Partial<DropListItemArgs> | null;
     const itemName = typeof item?.name === 'string' ? item.name.trim() : '';
     if (!itemName) {
-      throw new Error(
-        `create_custom_column: dropListItems[${index}] is missing 'name'`,
-      );
+      throw new Error(`${toolName}: ${parameter}[${index}] is missing 'name'`);
     }
     return { ...item, name: itemName };
   });
@@ -222,21 +445,22 @@ function parseDropListItems(
   );
   if (duplicate) {
     throw new Error(
-      `create_custom_column: dropListItems contains "${duplicate.name}" more than once`,
+      `${toolName}: ${parameter} contains "${duplicate.name}" more than once`,
     );
   }
   return items;
 }
 
-function explainCreateError(
+function explainColumnError(
   error: unknown,
   projectId: string,
   fromMutation: boolean,
+  action = 'Creating',
 ): Error {
   const message = error instanceof Error ? error.message : String(error);
   if (fromMutation && /access forbidden/i.test(message)) {
     return new Error(
-      `${message}. Creating custom columns requires main project manager rights in project ${projectId}`,
+      `${message}. ${action} custom columns requires main project manager rights in project ${projectId}`,
       { cause: error },
     );
   }
@@ -299,7 +523,7 @@ export class TaskCustomFieldsTools extends TaskToolsBase {
       definition: {
         name: 'create_custom_column',
         description:
-          'Create a custom column in a project section. For vague requests, read_skill skillName="custom-fields" first. SECTION: call list_projects, then pass one ID per call: planning/sprints/schedule = project id, backlog/product backlog = backlogID, QA/bugs = qaID. "Everywhere"/"all sections" = call 3 times with identical settings. Ask if the section is unclear. TYPE: free text = text; notes/long text = multilineText; link/URL = hyperlink; people/owner/reviewer = user; whole number/points = number; money/decimal = decimalNumber (+unitName); date = date; date and time = dateTime; log hours = timeSpent; pick one/dropdown/status = singleSelectionDropList; pick several/tags/multi-select = multipleSelectionDropList. Only the listed parameters exist — others are silently ignored: hidden → activated:false, read-only → readOnly:true, options/choices → dropListItems. Requires main project manager rights. Names are unique per section (case-insensitive). Function/formula columns cannot be created; columns cannot be renamed or deleted. Examples: {"projectId":"123","name":"Time Spent","columnType":"timeSpent","useForTimeReporting":true} · {"projectId":"124","name":"Tags","columnType":"multipleSelectionDropList","dropListItems":["urgent","customer"]} · {"projectId":"123","name":"Risk","columnType":"singleSelectionDropList","dropListItems":[{"name":"Low","icon":"greenCircle"},{"name":"High","icon":"redCircle"}]}',
+          'Create a custom column in a project section. For vague requests, read_skill skillName="custom-fields" first. SECTION: call list_projects, then pass one ID per call: planning/sprints/schedule = project id, backlog/product backlog = backlogID, QA/bugs = qaID. "Everywhere"/"all sections" = call 3 times with identical settings. Ask if the section is unclear. TYPE: free text = text; notes/long text = multilineText; link/URL = hyperlink; people/owner/reviewer = user; whole number/points = number; money/decimal = decimalNumber (+unitName); date = date; date and time = dateTime; log hours = timeSpent; pick one/dropdown/status = singleSelectionDropList; pick several/tags/multi-select = multipleSelectionDropList. Only the listed parameters exist — others are silently ignored: hidden → activated:false, read-only → readOnly:true, options/choices → dropListItems. Requires main project manager rights. Names are unique per section (case-insensitive). Function/formula columns cannot be created; columns cannot be deleted. To change a column (rename, options, settings), use update_custom_column. Examples: {"projectId":"123","name":"Time Spent","columnType":"timeSpent","useForTimeReporting":true} · {"projectId":"124","name":"Tags","columnType":"multipleSelectionDropList","dropListItems":["urgent","customer"]} · {"projectId":"123","name":"Risk","columnType":"singleSelectionDropList","dropListItems":[{"name":"Low","icon":"greenCircle"},{"name":"High","icon":"redCircle"}]}',
         inputSchema: {
           type: 'object',
           properties: {
@@ -389,40 +613,7 @@ export class TaskCustomFieldsTools extends TaskToolsBase {
               type: 'array',
               description:
                 'Drop lists only (required): an array of the options in order. Plain labels ["Low","High"] are enough (labels may contain commas; a single comma-separated string is rejected); use objects only for icon or auto-assignment. Object keys are exactly name, icon, autoAssignToUsers, autoAssignToUserGroups (not label/color)',
-              items: {
-                anyOf: [
-                  {
-                    type: 'object',
-                    properties: {
-                      name: {
-                        type: 'string',
-                        description: 'The option label',
-                      },
-                      icon: {
-                        type: 'string',
-                        enum: DROP_LIST_ITEM_ICONS,
-                        enumAliases: { none: 'noIcon' },
-                        description:
-                          'Optional icon. Colours: greenCircle/greenBox, yellowCircle/yellowBox, redCircle/redBox, blueCircle/blueBox, orangeCircle/orangeBox, magentaCircle/magentaBox (purple/pink), whiteBox. Also check, noBox, yesBox, questionBox, warningTriangleRed, warningTriangleYellow, information, locked, highPriorityBox…',
-                      },
-                      autoAssignToUsers: {
-                        type: 'array',
-                        items: { type: 'string' },
-                        description:
-                          'singleSelectionDropList only: users (IDs or names from list_project_users) auto-assigned when this option is chosen. Multi-select columns store it but never auto-assign — tell the user',
-                      },
-                      autoAssignToUserGroups: {
-                        type: 'array',
-                        items: { type: 'string' },
-                        description:
-                          'singleSelectionDropList only: user groups (IDs or names) auto-assigned when this option is chosen',
-                      },
-                    },
-                    required: ['name'],
-                  },
-                  { type: 'string', description: 'The option label' },
-                ],
-              },
+              items: DROP_LIST_ITEM_SCHEMA,
             },
           },
           required: ['projectId', 'name', 'columnType'],
@@ -435,6 +626,146 @@ export class TaskCustomFieldsTools extends TaskToolsBase {
         }),
       },
       handler: (args, authToken) => this.createCustomColumn(args, authToken),
+    });
+
+    // update_custom_column
+    tools.set('update_custom_column', {
+      definition: {
+        name: 'update_custom_column',
+        description:
+          'Change an existing custom column in a project section: rename it, make it read-only, hide or show it, change type-specific settings, and add, rename, remove or reorder drop-list options. Only the parameters you pass change. The column type cannot be changed and columns cannot be deleted. Requires main project manager rights. The column ID is derived from its name (case-insensitive), unit and options, so renaming the column or changing its options can give it a NEW ID: check columnIdChanged, and if true use columnId (new) instead of previousColumnId from then on. Values set on items move with the column. Options are referred to by current name or option ID (get_custom_columns); when a label is also the ID of another option (labels like "1","2","5"), prefix it: "name:5" or "id:5". Removing an option: items that had it keep its ID as their value but no option matches it any more, and an option added in a LATER call can get that ID and then shows on those items — confirm with the user first. Examples: {"projectId":"124","columnId":"Component","addDropListItems":["zlib","libcurl"]} · {"projectId":"124","columnId":"Risk","updateDropListItems":[{"option":"High","name":"Critical","icon":"redCircle"}]} · {"projectId":"123","columnId":"987654","name":"Effort (pts)","readOnly":true}',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            projectId: {
+              type: 'string',
+              description:
+                'The section the column is in, from list_projects: planning project id, backlogID or qaID. Not a project name',
+            },
+            columnId: {
+              type: 'string',
+              description:
+                'The custom column ID from get_custom_columns, or its name',
+            },
+            name: {
+              type: 'string',
+              description:
+                'New column name, unique within the section (case-insensitive). Can give the column a new ID (a change of case only keeps it)',
+            },
+            activated: {
+              type: 'boolean',
+              description: 'true to show the column, false to hide it',
+            },
+            readOnly: {
+              type: 'boolean',
+              description:
+                'true to make the column read-only, false to make it editable',
+            },
+            unitName: {
+              type: 'string',
+              description:
+                'number/decimalNumber only: new unit, "" removes it. Gives the column a new ID',
+            },
+            updateOnNew: {
+              type: 'boolean',
+              description:
+                'date/dateTime only: set the date when an item is created (true) or stop doing so (false)',
+            },
+            updateOnNotDone: {
+              type: 'boolean',
+              description:
+                'date/dateTime only: set the date when status becomes Not done',
+            },
+            updateOnInProgress: {
+              type: 'boolean',
+              description:
+                'date/dateTime only: set the date when status becomes In progress',
+            },
+            updateOnBlocked: {
+              type: 'boolean',
+              description:
+                'date/dateTime only: set the date when status becomes Blocked',
+            },
+            updateOnToBeDeleted: {
+              type: 'boolean',
+              description:
+                'date/dateTime only: set the date when status becomes To be deleted',
+            },
+            updateOnCompleted: {
+              type: 'boolean',
+              description:
+                'date/dateTime only: set the date when status becomes Completed',
+            },
+            updateOnCommitted: {
+              type: 'boolean',
+              description:
+                'date/dateTime only: set the date when an item is committed to the planning section',
+            },
+            updateOnlyFirstTime: {
+              type: 'boolean',
+              description:
+                'date/dateTime only: true = set the date only the first time a condition is met, false = every time',
+            },
+            useForTimeReporting: {
+              type: 'boolean',
+              description:
+                'timeSpent only: true makes this the column people log hours in from their to-do list (replaces the current one — tell the user), false stops using it',
+            },
+            updateWorkRemaining: {
+              type: 'boolean',
+              description:
+                'timeSpent only: automatically reduce work remaining when time spent is reported. A project has one such column for planning, backlog and QA together: true moves the setting here from the current one — tell the user',
+            },
+            addDropListItems: {
+              type: 'array',
+              description:
+                'Drop lists only: options to add after the existing ones, as labels ["zlib","libcurl"] or objects with name, icon, autoAssignToUsers, autoAssignToUserGroups. Gives the column a new ID',
+              items: DROP_LIST_ITEM_SCHEMA,
+            },
+            updateDropListItems: {
+              type: 'array',
+              description:
+                'Drop lists only: existing options to change. Each object has option (option ID or current name) and any of name, icon, autoAssignToUsers, autoAssignToUserGroups (an assignee list replaces the current one, [] removes them). Gives the column a new ID',
+              items: {
+                type: 'object',
+                properties: {
+                  option: {
+                    type: 'string',
+                    description: 'The option ID or current name',
+                  },
+                  name: { type: 'string', description: 'The new label' },
+                  icon: DROP_LIST_ITEM_ICON_SCHEMA,
+                  autoAssignToUsers: AUTO_ASSIGN_USERS_SCHEMA,
+                  autoAssignToUserGroups: AUTO_ASSIGN_USER_GROUPS_SCHEMA,
+                },
+                // 'option' is checked by the handler, which explains how to fix it.
+              },
+            },
+            removeDropListItems: {
+              type: 'array',
+              items: { type: 'string' },
+              keepCommas: true,
+              description:
+                'Drop lists only: options to remove (names or option IDs). Items that had one keep its ID as their value with no matching option, and an option added in a later call can get that ID and show on those items — confirm with the user first. Gives the column a new ID',
+            },
+            dropListItemOrder: {
+              type: 'array',
+              items: { type: 'string' },
+              keepCommas: true,
+              description:
+                'Drop lists only: every option that remains after removing, in the new order (current names, new names from updateDropListItems, or option IDs). Added options go after them. Gives the column a new ID',
+            },
+          },
+          required: ['projectId', 'columnId'],
+        },
+        // Destructive: removing options and moving the project's time-reporting
+        // or work-remaining column change what items show.
+        annotations: writeAnnotations({
+          destructive: true,
+          idempotent: false,
+        }),
+      },
+      handler: (args, authToken) => this.updateCustomColumn(args, authToken),
     });
 
     // get_custom_fields
@@ -599,8 +930,8 @@ export class TaskCustomFieldsTools extends TaskToolsBase {
 
     const input: Record<string, unknown> = {
       name,
-      readOnly: (args.readOnly as boolean | undefined) ?? false,
-      activated: (args.activated as boolean | undefined) ?? true,
+      readOnly: args.readOnly ?? false,
+      activated: args.activated ?? true,
     };
     for (const [parameter, columnTypes] of Object.entries(
       TYPE_SPECIFIC_PARAMETERS,
@@ -645,7 +976,7 @@ export class TaskCustomFieldsTools extends TaskToolsBase {
         );
       }
     } catch (error) {
-      throw explainCreateError(error, projectId, false);
+      throw explainColumnError(error, projectId, false);
     }
 
     let result: Record<string, Record<string, unknown>>;
@@ -654,7 +985,7 @@ export class TaskCustomFieldsTools extends TaskToolsBase {
         Record<string, Record<string, unknown>>
       >(mutation, { projectID: projectId, input }, authToken);
     } catch (error) {
-      throw explainCreateError(error, projectId, true);
+      throw explainColumnError(error, projectId, true);
     }
 
     return {
@@ -668,6 +999,277 @@ export class TaskCustomFieldsTools extends TaskToolsBase {
         },
       ],
     };
+  }
+
+  private async updateCustomColumn(
+    args: Record<string, unknown>,
+    authToken: string,
+  ): Promise<McpToolResult> {
+    const toolName = 'update_custom_column';
+    validateRequired(args, ['projectId', 'columnId'], toolName);
+    const projectId = String(args.projectId).trim();
+    if (!/^\d+$/.test(projectId)) {
+      await this.throwProjectIdHint(projectId, authToken, toolName);
+    }
+
+    let column: CustomColumnDefinition;
+    let customColumns: CustomColumnDefinition[];
+    try {
+      ({ column, customColumns } = await this.findCustomColumn(
+        projectId,
+        String(args.columnId),
+        authToken,
+      ));
+    } catch (error) {
+      throw explainColumnError(error, projectId, false, 'Changing');
+    }
+    const columnType = columnTypeFromTypename(column.__typename);
+
+    const input: Record<string, unknown> = {};
+    if (args.name !== undefined) {
+      const name = typeof args.name === 'string' ? args.name.trim() : '';
+      if (!name) {
+        throw new Error(`${toolName}: 'name' must be a non-empty string`);
+      }
+      // The API only rejects a rename whose whole column (name, unit and
+      // options) matches another one, so check the name like create does.
+      const takenBy = customColumns.find(
+        (other) =>
+          other.id !== column.id &&
+          other.name.toLowerCase() === name.toLowerCase(),
+      );
+      if (takenBy) {
+        throw new Error(
+          `${toolName}: column "${takenBy.name}" already exists in project ${projectId} (column ID ${takenBy.id}, ${takenBy.__typename}). Column names are unique within a section (case-insensitive) — choose another name`,
+        );
+      }
+      input.name = name;
+    }
+    for (const parameter of ['readOnly', 'activated']) {
+      if (args[parameter] !== undefined) input[parameter] = args[parameter];
+    }
+    for (const [parameter, columnTypes] of Object.entries(
+      UPDATE_TYPE_SPECIFIC_PARAMETERS,
+    )) {
+      const value = args[parameter];
+      if (value === undefined) continue;
+      if (!columnTypes.includes(columnType)) {
+        if (isMeaningful(value)) {
+          throw new Error(
+            `${toolName}: '${parameter}' only applies to columnType ${columnTypes.join(' or ')}, not ${columnType} (column "${column.name}")`,
+          );
+        }
+        continue;
+      }
+      if (!DROP_LIST_UPDATE_PARAMETERS.includes(parameter)) {
+        input[parameter] = value;
+      }
+    }
+
+    if (DROP_LIST_COLUMN_TYPES.includes(columnType)) {
+      Object.assign(
+        input,
+        await this.resolveDropListChanges(args, column, projectId, authToken),
+      );
+    }
+    const reusableOptions = findReusableOptions(column, input);
+
+    if (Object.keys(input).length === 0) {
+      throw new Error(
+        `${toolName}: nothing to change. Pass at least one of name, readOnly, activated or a setting for the column type`,
+      );
+    }
+
+    let result: {
+      updateCustomColumn: Record<string, unknown> & { id: string };
+    };
+    try {
+      result = await this.graphqlClient.query(
+        UPDATE_CUSTOM_COLUMN_MUTATION,
+        { projectID: projectId, columnID: column.id, input },
+        authToken,
+      );
+    } catch (error) {
+      throw explainColumnError(error, projectId, true, 'Changing');
+    }
+
+    const updatedColumn = result.updateCustomColumn;
+    const columnIdChanged = updatedColumn.id !== column.id;
+    return {
+      content: [
+        {
+          type: 'text',
+          text: JSON.stringify({
+            success: true,
+            columnId: updatedColumn.id,
+            previousColumnId: column.id,
+            columnIdChanged,
+            ...(columnIdChanged
+              ? {
+                  note: `The column now has ID ${updatedColumn.id} (was ${column.id}). Use the new ID from now on; values on items moved with it`,
+                }
+              : {}),
+            ...(reusableOptions.length > 0
+              ? {
+                  warning: `Removed ${reusableOptions.map((option) => `"${option.name}" (ID ${option.id})`).join(', ')} had the highest option ID${reusableOptions.length > 1 ? 's' : ''}. Items that had ${reusableOptions.length > 1 ? 'them' : 'it'} keep that ID, so the next option added to this column will get it and show on those items — tell the user`,
+                }
+              : {}),
+            column: updatedColumn,
+          }),
+        },
+      ],
+    };
+  }
+
+  private async findCustomColumn(
+    projectId: string,
+    columnId: string,
+    authToken: string,
+  ): Promise<{
+    column: CustomColumnDefinition;
+    customColumns: CustomColumnDefinition[];
+  }> {
+    const { columns } = await this.graphqlClient.query<{
+      columns: Array<CustomColumnDefinition | null> | null;
+    }>(GET_COLUMNS_QUERY, { id: projectId }, authToken);
+    const customColumns = (columns ?? []).filter(
+      (column): column is CustomColumnDefinition =>
+        column !== null && column.__typename !== 'DefaultColumn',
+    );
+    const id = resolveNamedId(
+      'update_custom_column',
+      columnId,
+      customColumns,
+      'custom column',
+      'get_custom_columns',
+    );
+    return {
+      column: customColumns.find((column) => column.id === id)!,
+      customColumns,
+    };
+  }
+
+  private async resolveDropListChanges(
+    args: Record<string, unknown>,
+    column: CustomColumnDefinition,
+    projectId: string,
+    authToken: string,
+  ): Promise<Record<string, unknown>> {
+    const toolName = 'update_custom_column';
+    const options = column.items ?? [];
+    const resolveOption = (option: unknown): string =>
+      resolveDropListOption(toolName, String(option), options, column.name);
+    const asArray = (parameter: string): unknown[] => {
+      const value = args[parameter];
+      if (value === undefined) return [];
+      if (!Array.isArray(value)) {
+        throw new Error(`${toolName}: '${parameter}' must be an array`);
+      }
+      return value;
+    };
+    const changes: Record<string, unknown> = {};
+
+    const added = asArray('addDropListItems');
+    if (added.length > 0) {
+      changes.addDropListItems = await this.resolveDropListItems(
+        parseDropListItems(
+          added,
+          columnTypeFromTypename(column.__typename),
+          toolName,
+          'addDropListItems',
+        ),
+        projectId,
+        authToken,
+        toolName,
+      );
+    }
+
+    const updates = asArray('updateDropListItems');
+    if (updates.length > 0) {
+      const needsAssignees = updates.some(
+        (update) =>
+          (update as DropListItemUpdateArgs | null)?.autoAssignToUsers ||
+          (update as DropListItemUpdateArgs | null)?.autoAssignToUserGroups,
+      );
+      const { users, groups } = needsAssignees
+        ? await this.getAssignableUsersAndGroups(projectId, authToken)
+        : { users: [], groups: [] };
+
+      changes.updateDropListItems = updates.map((rawUpdate, index) => {
+        const update = rawUpdate as DropListItemUpdateArgs | null;
+        if (typeof update !== 'object' || update === null || !update.option) {
+          throw new Error(
+            `${toolName}: updateDropListItems[${index}] needs 'option' (the option ID or current name) and the fields to change`,
+          );
+        }
+        const dropListItem: Record<string, unknown> = {
+          id: resolveOption(update.option),
+        };
+        if (update.name !== undefined) {
+          const name = String(update.name).trim();
+          if (!name) {
+            throw new Error(
+              `${toolName}: updateDropListItems[${index}].name must not be empty`,
+            );
+          }
+          dropListItem.name = name;
+        }
+        if (update.icon !== undefined) dropListItem.icon = update.icon;
+        if (update.autoAssignToUsers !== undefined) {
+          dropListItem.autoAssignToUsers = update.autoAssignToUsers.map(
+            (user) =>
+              resolveNamedId(
+                toolName,
+                user,
+                users,
+                'user',
+                'list_project_users',
+              ),
+          );
+        }
+        if (update.autoAssignToUserGroups !== undefined) {
+          dropListItem.autoAssignToUserGroups =
+            update.autoAssignToUserGroups.map((group) =>
+              resolveNamedId(toolName, group, groups, 'user group'),
+            );
+        }
+        return dropListItem;
+      });
+    }
+
+    const removed = asArray('removeDropListItems');
+    if (removed.length > 0) {
+      changes.removeDropListItemIDs = resolveDropListOptions(
+        toolName,
+        removed,
+        options,
+        column.name,
+      );
+    }
+
+    // An empty order is skipped like the other empty lists: the API rejects an
+    // order that does not list every remaining option.
+    const order = asArray('dropListItemOrder');
+    if (order.length > 0) {
+      // Options can be named by the new names given in updateDropListItems.
+      const renamedOptions = options.map((option) => {
+        const update = (
+          changes.updateDropListItems as
+            | Array<{ id: string; name?: string }>
+            | undefined
+        )?.find((dropListItem) => dropListItem.id === option.id);
+        return update?.name ? { id: option.id, name: update.name } : option;
+      });
+      changes.dropListItemOrder = resolveDropListOptions(
+        toolName,
+        order,
+        options,
+        column.name,
+        renamedOptions,
+      );
+    }
+
+    return changes;
   }
 
   private async assertColumnNameAvailable(
@@ -698,6 +1300,7 @@ export class TaskCustomFieldsTools extends TaskToolsBase {
   private async throwProjectIdHint(
     projectId: string,
     authToken: string,
+    toolName = 'create_custom_column',
   ): Promise<never> {
     const { userProjects } = await this.graphqlClient.query<{
       userProjects: ProjectSections[];
@@ -705,11 +1308,11 @@ export class TaskCustomFieldsTools extends TaskToolsBase {
     const project = findProjectByName(userProjects, projectId);
     if (project) {
       throw new Error(
-        `create_custom_column: 'projectId' must be an ID, not a name. Project "${project.name}" has planning ID ${project.id}, backlogID ${project.backlog.id} and qaID ${project.qa.id} — call again with the section's ID`,
+        `${toolName}: 'projectId' must be an ID, not a name. Project "${project.name}" has planning ID ${project.id}, backlogID ${project.backlog.id} and qaID ${project.qa.id} — call again with the section's ID`,
       );
     }
     throw new Error(
-      `create_custom_column: 'projectId' "${projectId}" is not a project ID. Call list_projects to get the planning project ID, backlogID or qaID`,
+      `${toolName}: 'projectId' "${projectId}" is not a project ID. Call list_projects to get the planning project ID, backlogID or qaID`,
     );
   }
 
@@ -717,6 +1320,7 @@ export class TaskCustomFieldsTools extends TaskToolsBase {
     items: DropListItemArgs[],
     projectId: string,
     authToken: string,
+    toolName = 'create_custom_column',
   ): Promise<Array<Record<string, unknown>>> {
     const needsAssignees = items.some(
       (item) =>
@@ -733,46 +1337,16 @@ export class TaskCustomFieldsTools extends TaskToolsBase {
       };
       if (item.autoAssignToUsers?.length) {
         dropListItem.autoAssignToUsers = item.autoAssignToUsers.map((user) =>
-          resolveNamedId(
-            'create_custom_column',
-            user,
-            users,
-            'user',
-            'list_project_users',
-          ),
+          resolveNamedId(toolName, user, users, 'user', 'list_project_users'),
         );
       }
       if (item.autoAssignToUserGroups?.length) {
         dropListItem.autoAssignToUserGroups = item.autoAssignToUserGroups.map(
-          (group) =>
-            resolveNamedId('create_custom_column', group, groups, 'user group'),
+          (group) => resolveNamedId(toolName, group, groups, 'user group'),
         );
       }
       return dropListItem;
     });
-  }
-
-  private async getAssignableUsersAndGroups(
-    projectId: string,
-    authToken: string,
-  ): Promise<{ users: NamedId[]; groups: NamedId[] }> {
-    const { projectAvailableUsersAndGroups } = await this.graphqlClient.query<{
-      projectAvailableUsersAndGroups: Array<
-        (NamedId & { __typename: string }) | null
-      >;
-    }>(GET_ASSIGNABLE_USERS_AND_GROUPS_QUERY, { id: projectId }, authToken);
-    const candidates = projectAvailableUsersAndGroups.filter(
-      (candidate): candidate is NamedId & { __typename: string } =>
-        candidate !== null,
-    );
-    return {
-      users: candidates.filter(
-        (candidate) => candidate.__typename !== 'UserGroup',
-      ),
-      groups: candidates.filter(
-        (candidate) => candidate.__typename === 'UserGroup',
-      ),
-    };
   }
 
   private async getCustomFields(
