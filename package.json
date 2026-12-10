@@ -42,7 +42,7 @@
     "prepublishOnly": "npm run build"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.32.1",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@nestjs/axios": "4.0.1",
     "@nestjs/common": "11.1.17",
     "@nestjs/config": "4.0.4",
